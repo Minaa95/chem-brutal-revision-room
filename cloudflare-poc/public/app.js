@@ -35,7 +35,8 @@ function setMessage(element, text, type) {
 
 function setBusy(button, value, label) {
   button.disabled = value;
-  if (label) button.textContent = value ? label : button.dataset.originalLabel;
+  if (value && label) button.textContent = label;
+  if (!value && button.dataset.originalLabel) button.textContent = button.dataset.originalLabel;
 }
 
 async function refreshHealth() {
