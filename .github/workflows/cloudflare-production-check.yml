@@ -1,0 +1,42 @@
+name: Cloudflare production syntax checks
+
+on:
+  push:
+    branches:
+      - cloudflare-attendance-v1-dev
+    paths:
+      - "cloudflare-production/**"
+      - ".github/workflows/cloudflare-production-check.yml"
+  pull_request:
+    branches:
+      - cloudflare-attendance-v1-dev
+    paths:
+      - "cloudflare-production/**"
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check Pages API and Worker JavaScript
+        run: |
+          node --check --input-type=module < "cloudflare-production/functions/api/v1/[[path]].js"
+          node --check --input-type=module < "cloudflare-production/worker/index.js"
+          node --check --input-type=module < "cloudflare-production/public/app.js"
+          node --check --input-type=module < "cloudflare-production/public/admin.js"
+      - name: Check Apps Script bridge syntax
+        run: |
+          node --check < "cloudflare-production/apps-script/CloudflareRosterSync.gs"
+          node --check < "cloudflare-production/apps-script/CloudflareAttendanceBridge.gs"
+      - name: Validate D1 migrations with SQLite
+        run: |
+          python - <<'PY'
+          import pathlib, sqlite3
+          db = sqlite3.connect(":memory:")
+          for migration in sorted(pathlib.Path("cloudflare-production/migrations").glob("*.sql")):
+              db.executescript(migration.read_text())
+          print("Production D1 migrations passed:", len(list(pathlib.Path("cloudflare-production/migrations").glob("*.sql"))))
+          PY
