@@ -53,6 +53,17 @@ function cloudflareRosterSyncV1() {
     });
   }
 
+  var appConfig = {};
+  [
+    'TIMEZONE', 'SEMESTER_START', 'SEMESTER_END',
+    'GPS_ACCURACY_MAX_M', 'GEOFENCE_RADIUS_M',
+    'LECTURE_LAT', 'LECTURE_LNG', 'LAB_LAT', 'LAB_LNG',
+    'EXCLUDED_DATE_RANGES', 'PUBLIC_HOLIDAY_DATES',
+    'TIMETABLE_VALID_FROM', 'TIMETABLE_VALID_UNTIL'
+  ].forEach(function(key) {
+    if (config[key] !== undefined) appConfig[key] = config[key];
+  });
+
   var masterRows = tabRows('STUDENT_MASTER');
   var mh = headers(masterRows[0]);
   var students = masterRows.slice(1).map(function(r) {
@@ -115,7 +126,8 @@ function cloudflareRosterSyncV1() {
     students: students,
     enrolments: enrolments,
     sessionRules: sessionRules,
-    bkpMappings: bkpMappings
+    bkpMappings: bkpMappings,
+    appConfig: appConfig
   };
 
   var response = UrlFetchApp.fetch(baseUrl + '/api/v1/admin/roster-sync', {
