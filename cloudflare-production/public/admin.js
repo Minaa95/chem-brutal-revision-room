@@ -77,7 +77,9 @@ async function loadReplacementDates(){
     select.replaceChildren();
     const first=document.createElement("option");
     first.value="";
-    first.textContent=dates.length?"Pilih tarikh BKP asal":"Tiada tarikh BKP tersedia";
+    first.disabled=true;
+    first.selected=true;
+    first.textContent=dates.length?"Pilih satu atau lebih tarikh BKP asal":"Tiada tarikh BKP tersedia";
     select.appendChild(first);
     dates.forEach(date=>{
       const option=document.createElement("option");
@@ -160,16 +162,19 @@ async function openManualSession(){
   const classCode=$("classSelect").value;
   const sessionType=$("typeSelect").value;
   const durationMinutes=Number($("duration").value);
-  const replacementDate=$("replacementDate").value;
+  const replacementForDates=Array.from($("replacementDate").selectedOptions).map(option=>option.value).filter(Boolean);
   if(!classCode){showMessage("openSessionMessage","Tiada kelas aktif dalam roster.","error");return;}
-  if(!replacementDate){showMessage("openSessionMessage","Pilih tarikh BKP asal terlebih dahulu.","error");return;}
+  if(!replacementForDates.length){showMessage("openSessionMessage","Pilih sekurang-kurangnya satu tarikh BKP asal.","error");return;}
+  if(replacementForDates.length>12){showMessage("openSessionMessage","Maksimum 12 tarikh BKP boleh dipilih.","error");return;}
   const button=$("openSessionButton");button.disabled=true;button.textContent="Membuka sesi...";
   try{
     const result=await api("/admin/sessions/manual",{method:"POST",body:{
-      classCode,sessionType,durationMinutes,replacementForDates:[replacementDate],notes:$("sessionNotes").value.trim()
+      classCode,sessionType,durationMinutes,replacementForDates,notes:$("sessionNotes").value.trim()
     }});
     showMessage("openSessionMessage",result.message+" ID: "+result.sessionId,"success");
     $("sessionNotes").value="";
+    Array.from($("replacementDate").options).forEach(option=>{option.selected=false;});
+    if($("replacementDate").options.length)$("replacementDate").options[0].selected=true;
     await refreshAll();
   }catch(e){showMessage("openSessionMessage",e.message,"error");}
   finally{button.disabled=false;button.textContent="Buka sesi sekarang";}
