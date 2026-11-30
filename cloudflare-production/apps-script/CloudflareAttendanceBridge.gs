@@ -10,6 +10,8 @@
  *     return cloudflareAttendanceBridgeV1_(args[0] || {}, args[1] || '');
  *   case 'cloudflareSessionBridgeV1':
  *     return cloudflareSessionBridgeV1_(args[0] || {}, args[1] || '');
+ *   case 'cloudflareGetReplacementDatesV1':
+ *     return cloudflareGetReplacementDatesV1_(args[0] || '', args[1] || '', args[2] || '');
  *
  * Required Script Property:
  *   CLOUDFLARE_INGEST_SECRET = same long random secret configured in the
@@ -63,6 +65,24 @@ function cloudflareSendOtpV1_(emailInput, nameInput, otpInput, suppliedSecret) {
  * Mirror a Cloudflare manual-session open/close into the V11 SESSIONS tab.
  * V11 manual-session discovery expects RULE_ID=MANUAL and STATUS=MANUAL_OPEN.
  */
+/**
+ * Return the real date headers available in the official BKP tab for a class.
+ * The Cloudflare lecturer form uses this instead of allowing arbitrary dates.
+ */
+function cloudflareGetReplacementDatesV1_(classCodeInput, typeInput, suppliedSecret) {
+  var expected = String(PropertiesService.getScriptProperties().getProperty('CLOUDFLARE_INGEST_SECRET') || '');
+  var supplied = String(suppliedSecret || '');
+  if (!expected || expected.length < 24 || !cloudflareSecretEqualV1_(expected, supplied)) {
+    throw new Error('Akses semakan tarikh BKP tidak dibenarkan.');
+  }
+  var classCode = String(classCodeInput || '').trim().toUpperCase();
+  var type = String(typeInput || '').trim().toUpperCase();
+  if (!classCode || !['LECTURE','TUTORIAL','PRACTICAL'].includes(type)) {
+    throw new Error('Kelas atau jenis sesi tidak sah.');
+  }
+  return replacementDateOptionsForClass_(classCode, type);
+}
+
 function cloudflareSessionBridgeV1_(payload, suppliedSecret) {
   var expected = String(PropertiesService.getScriptProperties().getProperty('CLOUDFLARE_INGEST_SECRET') || '');
   var supplied = String(suppliedSecret || '');
