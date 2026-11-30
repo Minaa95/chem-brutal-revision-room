@@ -1,0 +1,53 @@
+name: Deploy SMART ATTENDANCE KMS production
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Checkout production branch
+        uses: actions/checkout@v4
+        with:
+          ref: cloudflare-attendance-v1-dev
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Verify Cloudflare credentials and D1 configuration
+        working-directory: cloudflare-production
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN" || (echo "::error::Add CLOUDFLARE_API_TOKEN in GitHub Actions secrets." && exit 1)
+          test -n "$CLOUDFLARE_ACCOUNT_ID" || (echo "::error::Add CLOUDFLARE_ACCOUNT_ID in GitHub Actions secrets." && exit 1)
+          if grep -q "REPLACE_WITH_NEW_PRODUCTION_D1_DATABASE_ID" wrangler.toml wrangler.worker.toml; then
+            echo "::error::Replace the production D1 database ID in both Wrangler config files first."
+            exit 1
+          fi
+          PAGES_DB_ID=$(sed -n 's/^[[:space:]]*database_id = "\([^"]*\)".*/\1/p' wrangler.toml | head -n 1)
+          WORKER_DB_ID=$(sed -n 's/^[[:space:]]*database_id = "\([^"]*\)".*/\1/p' wrangler.worker.toml | head -n 1)
+          test -n "$PAGES_DB_ID" && test "$PAGES_DB_ID" = "$WORKER_DB_ID" || (echo "::error::Pages and Worker must use the same production D1 database ID." && exit 1)
+
+      - name: Install Wrangler
+        working-directory: cloudflare-production
+        run: npm install --no-audit --no-fund
+
+      - name: Apply production D1 migrations
+        working-directory: cloudflare-production
+        run: npx wrangler d1 migrations apply sakms-attendance-production --remote --config wrangler.toml
+
+      - name: Deploy Pages student and lecturer application
+        working-directory: cloudflare-production
+        run: npx wrangler pages deploy public --project-name sakms-attendance-production --branch cloudflare-attendance-v1-dev
+
+      - name: Deploy scheduled BKP sync Worker
+        working-directory: cloudflare-production
+        run: npx wrangler deploy --config wrangler.worker.toml
