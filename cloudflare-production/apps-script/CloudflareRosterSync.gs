@@ -112,7 +112,7 @@ function cloudflareRosterSyncV1() {
         !!student.email && student.email === email
     };
   }).filter(function(d) {
-    return d.active && /^[A-Za-z0-9+/]{43}=$/.test(d.tokenHash) &&
+    return !!studentByMatric[d.matric] && /^[A-Za-z0-9+/]{43}=$/.test(d.tokenHash) &&
       /^M[SK]\\d{6,}$/.test(d.matric) && d.email;
   });
 
@@ -194,7 +194,8 @@ function cloudflareRosterSyncV1() {
     enrolments: enrolments.length,
     sessionRules: sessionRules.length,
     bkpMappings: bkpMappings.length,
-    activeLegacyDevices: devices.length,
+    legacyDeviceRecords: devices.length,
+    activeLegacyDevices: devices.filter(function(d) { return d.active; }).length,
     cloudflareWrites: result.writes,
     syncedAt: result.syncedAt
   };
