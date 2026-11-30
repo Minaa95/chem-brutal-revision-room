@@ -1,0 +1,14 @@
+{
+  "name": "sakms-attendance-production",
+  "private": true,
+  "version": "1.0.0",
+  "description": "SMART ATTENDANCE KMS production Cloudflare Pages and D1 application.",
+  "scripts": {
+    "dev": "wrangler pages dev public",
+    "db:apply": "wrangler d1 migrations apply sakms-attendance-production --remote",
+    "worker:deploy": "wrangler deploy --config wrangler.worker.toml"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
