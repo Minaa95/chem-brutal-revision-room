@@ -740,6 +740,17 @@ async function adminOpenManualSession(db, request, requestId, adminEmail) {
     JSON.stringify(replacementDates), String(body.notes || "").slice(0, 500), adminEmail, startsAt
   ).run();
 
+  const sessionPayload = {
+    action: "OPEN", sessionId: id, ruleId: "MANUAL", classCode: classCode,
+    sessionType: type, sessionDate: malaysiaDate(now), startsAt: startsAt,
+    endsAt: endsAt, openFrom: startsAt, closeAt: closeAt,
+    replacementForDates: replacementDates, notes: String(body.notes || "").slice(0, 500)
+  };
+  await db.prepare(
+    "INSERT INTO sync_outbox (id, dedupe_key, event_type, payload_json, status, attempts, created_at, next_attempt_at) " +
+    "VALUES (?, ?, 'SESSION_OPEN', ?, 'PENDING', 0, ?, ?)"
+  ).bind(crypto.randomUUID(), "session-open:" + id, JSON.stringify(sessionPayload), startsAt, startsAt).run();
+
   await db.prepare(
     "INSERT INTO audit_log (id, actor, action, entity_type, entity_id, details_json, created_at) " +
     "VALUES (?, ?, 'MANUAL_SESSION_OPENED', 'SESSION', ?, ?, ?)"
@@ -752,11 +763,24 @@ async function adminCloseManualSession(db, request, requestId, adminEmail) {
   const body = await readJson(request);
   const id = String(body.sessionId || "").trim();
   if (!id) return fail("ID sesi tidak sah.", 400, requestId, "INVALID_SESSION");
+  const session = await db.prepare("SELECT * FROM sessions WHERE id = ? AND is_manual = 1").bind(id).first();
+  if (!session) return fail("Sesi gantian tidak ditemui.", 404, requestId, "SESSION_NOT_FOUND");
   const now = new Date().toISOString();
   const result = await db.prepare(
     "UPDATE sessions SET status = 'CLOSED', closed_at = ? WHERE id = ? AND is_manual = 1 AND status = 'OPEN'"
   ).bind(now, id).run();
   if (Number(result.meta && result.meta.changes || 0) !== 1) return fail("Sesi gantian tidak ditemui atau telah ditutup.", 404, requestId, "SESSION_NOT_OPEN");
+  const closePayload = {
+    action: "CLOSE", sessionId: session.id, classCode: session.class_code,
+    sessionType: session.session_type, sessionDate: session.session_date,
+    replacementForDates: JSON.parse(session.replacement_dates_json || "[]"),
+    notes: session.notes || "", closedAt: now
+  };
+  await db.prepare(
+    "INSERT INTO sync_outbox (id, dedupe_key, event_type, payload_json, status, attempts, created_at, next_attempt_at) " +
+    "VALUES (?, ?, 'SESSION_CLOSE', ?, 'PENDING', 0, ?, ?)"
+  ).bind(crypto.randomUUID(), "session-close:" + id, JSON.stringify(closePayload), now, now).run();
+
   await db.prepare(
     "INSERT INTO audit_log (id, actor, action, entity_type, entity_id, created_at) VALUES (?, ?, 'MANUAL_SESSION_CLOSED', 'SESSION', ?, ?)"
   ).bind(crypto.randomUUID(), adminEmail, id, now).run();
