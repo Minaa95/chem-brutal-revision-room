@@ -541,6 +541,12 @@ async function checkIn(request, env, db, requestId) {
     classCode: session.class_code,
     sessionType: session.session_type,
     sessionDate: session.session_date,
+    ruleId: session.rule_id || "",
+    startsAt: session.starts_at,
+    endsAt: session.ends_at,
+    openFrom: session.open_from,
+    closeAt: session.close_at,
+    notes: session.notes || "",
     checkedInAt: nowIso,
     gpsLat: lat,
     gpsLng: lng,
@@ -691,6 +697,7 @@ async function adminOpenManualSession(db, request, requestId, adminEmail) {
   const closeAt = addMinutes(endsAt, 15);
   const id = "MANUAL|" + crypto.randomUUID();
   const replacementDates = Array.isArray(body.replacementForDates) ? body.replacementForDates.filter(x => /^\d{4}-\d{2}-\d{2}$/.test(String(x))) : [];
+  if (!replacementDates.length) return fail("Pilih sekurang-kurangnya satu tarikh BKP asal bagi kelas gantian.", 400, requestId, "REPLACEMENT_DATES_REQUIRED");
   await db.prepare(
     "INSERT INTO sessions " +
     "(id, class_code, session_type, session_date, starts_at, ends_at, open_from, close_at, status, is_manual, replacement_dates_json, notes, created_by, created_at) " +
@@ -751,7 +758,9 @@ async function adminDecideManual(db, request, requestId, adminEmail) {
   const payload = {
     attendanceId: attendanceId, sessionId: session.id, matric: review.matric,
     fullName: review.full_name, classCode: review.class_code, sessionType: session.session_type,
-    sessionDate: session.session_date, checkedInAt: review.requested_at,
+    sessionDate: session.session_date, ruleId: session.rule_id || "",
+    startsAt: session.starts_at, endsAt: session.ends_at, openFrom: session.open_from,
+    closeAt: session.close_at, notes: session.notes || "", checkedInAt: review.requested_at,
     gpsAccuracyM: review.gps_accuracy_m, distanceM: review.gps_distance_m,
     status: "APPROVED_MANUAL", manual: Number(session.is_manual || 0) === 1,
     replacementForDates: JSON.parse(session.replacement_dates_json || "[]"),
