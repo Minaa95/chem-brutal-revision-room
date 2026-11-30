@@ -1,0 +1,16 @@
+name = "sakms-attendance-production"
+compatibility_date = "2026-11-30"
+pages_build_output_dir = "./public"
+
+# Separate production database. Never point this at sakms-cloudflare-poc.
+[[d1_databases]]
+binding = "DB"
+database_name = "sakms-attendance-production"
+database_id = "REPLACE_WITH_NEW_PRODUCTION_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[vars]
+APP_ENV = "production"
+DEMO_MODE = "false"
+MAX_ACCURACY_M = "100"
+GEOFENCE_RADIUS_M = "150"
