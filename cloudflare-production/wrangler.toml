@@ -6,7 +6,7 @@ pages_build_output_dir = "./public"
 [[d1_databases]]
 binding = "DB"
 database_name = "sakms-attendance-production"
-database_id = "REPLACE_WITH_NEW_PRODUCTION_D1_DATABASE_ID"
+database_id = "6a5d3b26-1464-40ab-b7ff-98d2928e3238"
 migrations_dir = "migrations"
 
 [vars]
