@@ -773,6 +773,8 @@ async function adminCloseManualSession(db, request, requestId, adminEmail) {
   const closePayload = {
     action: "CLOSE", sessionId: session.id, classCode: session.class_code,
     sessionType: session.session_type, sessionDate: session.session_date,
+    startsAt: session.starts_at, endsAt: session.ends_at,
+    openFrom: session.open_from, closeAt: session.close_at,
     replacementForDates: JSON.parse(session.replacement_dates_json || "[]"),
     notes: session.notes || "", closedAt: now
   };
