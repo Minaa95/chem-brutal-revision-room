@@ -780,7 +780,7 @@ async function adminOpenManualSession(env, db, request, requestId, adminEmail) {
   if (!Number(count && count.total || 0)) return fail("Tiada pelajar aktif berdaftar untuk kelas ini.", 404, requestId, "CLASS_NOT_FOUND");
 
   const replacementDates = Array.isArray(body.replacementForDates)
-    ? [...new Set(body.replacementForDates.map(x => String(x).trim()).filter(x => /^\\d{4}-\\d{2}-\\d{2}$/.test(x)))].sort()
+    ? [...new Set(body.replacementForDates.map(x => String(x).trim()).filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x)))].sort()
     : [];
   if (!replacementDates.length || replacementDates.length > 12) {
     return fail("Pilih antara 1 hingga 12 tarikh BKP asal yang sah.", 400, requestId, "REPLACEMENT_DATES_REQUIRED");
