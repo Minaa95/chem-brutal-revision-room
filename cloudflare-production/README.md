@@ -70,8 +70,7 @@ Set these non-secret variables in the Pages production environment:
 - `DEMO_MODE=false`
 - `MAX_ACCURACY_M=100`
 - `GEOFENCE_RADIUS_M=150`
-- `LECTURE_LAT`, `LECTURE_LNG`
-- `LAB_LAT`, `LAB_LNG`
+- Campus coordinates and date exclusions are imported from the private `CONFIG` tab by `cloudflareRosterSyncV1()`; optional Pages variables with the same names can be used as fallback.
 - `CF_ACCESS_TEAM_DOMAIN` (Cloudflare Access team domain, without https://)
 - `CF_ACCESS_AUD` (the Access application's audience tag)
 - `ADMIN_EMAILS` (comma-separated allow-list of lecturer/admin email addresses)
@@ -127,7 +126,7 @@ case 'cloudflareGetReplacementDatesV1':
 5. Save and deploy the existing Apps Script Web App as a new version. Keep its existing V11 access settings.
 6. Run `cloudflareRosterSyncV1()` once from the Apps Script editor and inspect the returned counts.
 
-The roster sync sends matric number, official name, active status, enrolments, timetable rules and BKP mapping metadata directly from the private control spreadsheet to D1. It deliberately does NOT send claimed email addresses, device tokens, OTP records, attendance history or absence-document URLs.
+The roster sync sends matric number, official name, active status, enrolments, timetable rules, BKP mapping metadata and the approved CONFIG values (semester boundaries, break dates, public holidays and geofence settings) directly from the private control spreadsheet to D1. It deliberately does NOT send claimed email addresses, device tokens, OTP records, attendance history or absence-document URLs.
 
 ## 6. Deploy the scheduled BKP sync Worker
 
