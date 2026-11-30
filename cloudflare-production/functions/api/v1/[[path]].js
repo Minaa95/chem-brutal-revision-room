@@ -1092,7 +1092,7 @@ async function rosterSync(request, env, db, requestId) {
   return json({
     ok: true, received: { students: students.length, enrolments: enrolments.length, rules: rules.length, mappings: mappings.length, legacyDeviceRecords: acceptedDevices, activeLegacyDevices: activeLegacyDevices },
     writes: written, syncedAt: now,
-    note: "Official email bindings and active V11 device hashes were synced privately. Raw device tokens and OTP hashes are never imported; Cloudflare-issued devices are preserved."
+    note: "Official email bindings and V11 device hashes with their active/revoked states were synced privately. Raw device tokens and OTP hashes are never imported; Cloudflare-issued devices are preserved."
   }, 200, requestId);
 }
 
