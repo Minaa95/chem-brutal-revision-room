@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ms">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>SMART ATTENDANCE KMS · Lecturer</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/admin.css">
+  <script src="/admin.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">KMS</div>
+    <div class="brand-copy">
+      <div class="eyebrow">SMART ATTENDANCE KMS</div>
+      <h1>LECTURER DASHBOARD</h1>
+      <p>Pengurusan sesi dan semakan kehadiran.</p>
+    </div>
+    <a class="admin-link" href="/">Student portal</a>
+  </header>
+  <main class="shell admin-shell">
+    <section class="system-strip"><span id="adminDot" class="dot"></span><span id="adminStatus">Memeriksa akses pentadbir...</span><span class="strip-spacer"></span><button id="refreshAdmin" class="btn light small" type="button">Refresh</button></section>
+    <section class="metric-row">
+      <article class="metric"><span>Pelajar aktif</span><strong id="mStudents">—</strong></article>
+      <article class="metric"><span>Enrolmen</span><strong id="mEnrolments">—</strong></article>
+      <article class="metric"><span>Rekod kehadiran</span><strong id="mAttendance">—</strong></article>
+      <article class="metric"><span>Semakan manual</span><strong id="mManual">—</strong></article>
+      <article class="metric"><span>BKP menunggu</span><strong id="mBkp">—</strong></article>
+    </section>
+
+    <section class="panel">
+      <div class="eyebrow">SESI GANTIAN</div>
+      <h2>Buka sesi manual</h2>
+      <p class="muted">Pilih kelas dan tarikh kelas asal yang perlu dipadankan pada BKP.</p>
+      <div class="admin-form">
+        <div><label for="classSelect">Kelas</label><select id="classSelect" class="field"></select></div>
+        <div><label for="typeSelect">Jenis sesi</label><select id="typeSelect" class="field"><option value="LECTURE">Kuliah</option><option value="TUTORIAL">Tutorial</option><option value="PRACTICAL">Amali</option></select></div>
+        <div><label for="duration">Tempoh</label><select id="duration" class="field"><option value="60">60 minit</option><option value="90">90 minit</option><option value="120">120 minit</option><option value="150">150 minit</option><option value="180">180 minit</option><option value="30">30 minit</option></select></div>
+        <div><label for="replacementDate">Tarikh BKP asal</label><input id="replacementDate" class="field" type="date"></div>
+        <div class="wide"><label for="sessionNotes">Catatan (pilihan)</label><input id="sessionNotes" class="field" maxlength="500" placeholder="Catatan kelas gantian"></div>
+      </div>
+      <button id="openSessionButton" class="btn primary" type="button">Buka sesi sekarang</button>
+      <p id="openSessionMessage" class="admin-message"></p>
+      <div class="subsection"><h3>Sesi gantian yang sedang dibuka</h3><div id="openSessions" class="admin-list"><div class="empty">Memuatkan...</div></div></div>
+    </section>
+
+    <section class="panel">
+      <div class="eyebrow">PENGESAHAN KEHADIRAN</div>
+      <h2>Permintaan semakan manual</h2>
+      <p class="muted">Semak permintaan pelajar sebelum meluluskan kehadiran.</p>
+      <div id="pendingReviews" class="admin-list"><div class="empty">Memuatkan...</div></div>
+    </section>
+    <footer><span>SMART ATTENDANCE KMS · Lecturer dashboard</span><span>Cloudflare production build · 1.0</span></footer>
+  </main>
+</body>
+</html>
