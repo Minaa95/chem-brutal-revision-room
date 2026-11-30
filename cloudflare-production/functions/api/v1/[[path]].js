@@ -646,6 +646,32 @@ async function requireAdmin(request, env) {
   return email;
 }
 
+async function adminClasses(db, requestId) {
+  const rows = await db.prepare(
+    "SELECT class_code AS classCode, session_type AS sessionType, COUNT(*) AS students " +
+    "FROM enrolments WHERE active = 1 GROUP BY class_code, session_type ORDER BY class_code, session_type"
+  ).all();
+  return json({ ok: true, classes: rows.results || [] }, 200, requestId);
+}
+
+async function adminPendingReviews(db, requestId) {
+  const rows = await db.prepare(
+    "SELECT r.request_id, r.session_id, r.matric, r.full_name, r.class_code, r.requested_at, " +
+    "r.reason, r.gps_status, r.gps_accuracy_m, r.gps_distance_m, s.session_type, s.session_date, " +
+    "s.is_manual FROM manual_review r JOIN sessions s ON s.id = r.session_id " +
+    "WHERE r.decision = 'PENDING' ORDER BY r.requested_at"
+  ).all();
+  return json({ ok: true, requests: rows.results || [] }, 200, requestId);
+}
+
+async function adminOpenSessions(db, requestId) {
+  const rows = await db.prepare(
+    "SELECT id, class_code, session_type, session_date, starts_at, ends_at, close_at, notes " +
+    "FROM sessions WHERE is_manual = 1 AND status = 'OPEN' ORDER BY created_at DESC"
+  ).all();
+  return json({ ok: true, sessions: rows.results || [] }, 200, requestId);
+}
+
 async function adminOverview(db, requestId, adminEmail) {
   const row = await db.prepare(
     "SELECT (SELECT COUNT(*) FROM students WHERE active = 1) AS students, " +
@@ -922,6 +948,9 @@ export async function onRequest(context) {
         return fail("Akses pentadbir tidak dibenarkan atau belum dikonfigurasi.", 403, requestId, message);
       }
       if (method === "GET" && path === "/admin/overview") return await adminOverview(db, requestId, adminEmail);
+      if (method === "GET" && path === "/admin/classes") return await adminClasses(db, requestId);
+      if (method === "GET" && path === "/admin/manual-review/pending") return await adminPendingReviews(db, requestId);
+      if (method === "GET" && path === "/admin/sessions/open") return await adminOpenSessions(db, requestId);
       if (method === "GET" && path === "/admin/roster") return await adminRoster(db, request, requestId);
       if (method === "POST" && path === "/admin/sessions/manual") return await adminOpenManualSession(db, request, requestId, adminEmail);
       if (method === "POST" && path === "/admin/sessions/close") return await adminCloseManualSession(db, request, requestId, adminEmail);
