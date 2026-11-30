@@ -294,8 +294,6 @@ async function verifyOtp(request, env, db, requestId) {
       "UPDATE students SET email = ?, claimed_at = COALESCE(claimed_at, ?), updated_at = ? " +
       "WHERE matric = ? AND active = 1 AND (email IS NULL OR email = '' OR email = ? COLLATE NOCASE)"
     ).bind(email, verifiedAt, verifiedAt, matric, email),
-    db.prepare("UPDATE devices SET revoked_at = ? WHERE matric = ? AND revoked_at IS NULL")
-      .bind(verifiedAt, matric),
     db.prepare(
       "INSERT INTO devices (token_hash, matric, email, user_agent, created_at, last_seen_at) " +
       "SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (" +
@@ -303,7 +301,7 @@ async function verifyOtp(request, env, db, requestId) {
     ).bind(tokenHash, matric, email, userAgent, verifiedAt, verifiedAt, challenge.id, verifiedAt)
   ]);
   const challengeUsed = Number(results[0] && results[0].meta && results[0].meta.changes || 0);
-  const deviceCreated = Number(results[3] && results[3].meta && results[3].meta.changes || 0);
+  const deviceCreated = Number(results[2] && results[2].meta && results[2].meta.changes || 0);
   if (challengeUsed !== 1 || deviceCreated !== 1) {
     return fail("Kod ini telah digunakan atau tidak lagi sah. Minta kod baharu.", 409, requestId, "OTP_ALREADY_USED");
   }
@@ -918,8 +916,10 @@ async function rosterSync(request, env, db, requestId) {
   const enrolments = Array.isArray(body.enrolments) ? body.enrolments : [];
   const rules = Array.isArray(body.sessionRules) ? body.sessionRules : [];
   const mappings = Array.isArray(body.bkpMappings) ? body.bkpMappings : [];
+  const devices = Array.isArray(body.devices) ? body.devices : null;
   const appConfigInput = body.appConfig && typeof body.appConfig === "object" ? body.appConfig : {};
-  if (students.length > 2000 || enrolments.length > 6000 || rules.length > 300 || mappings.length > 100) {
+  if (!devices) return fail("Payload penyegerakan peranti tidak lengkap.", 400, requestId, "DEVICE_SYNC_REQUIRED");
+  if (students.length > 2000 || enrolments.length > 6000 || rules.length > 300 || mappings.length > 100 || devices.length > 5000) {
     return fail("Saiz data roster melebihi had import.", 413, requestId, "ROSTER_TOO_LARGE");
   }
 
@@ -928,10 +928,14 @@ async function rosterSync(request, env, db, requestId) {
   for (const s of students) {
     const matric = String(s.matric || "").trim().toUpperCase();
     if (!MATRIC_RE.test(matric)) continue;
+    const email = String(s.email || "").trim().toLowerCase();
+    if (email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email)) continue;
     statements.push(db.prepare(
-      "INSERT INTO students (matric, full_name, active, updated_at) VALUES (?, ?, ?, ?) " +
-      "ON CONFLICT(matric) DO UPDATE SET full_name = excluded.full_name, active = excluded.active, updated_at = excluded.updated_at"
-    ).bind(matric, String(s.fullName || "").trim(), s.active === false ? 0 : 1, now));
+      "INSERT INTO students (matric, full_name, email, active, updated_at) VALUES (?, ?, ?, ?, ?) " +
+      "ON CONFLICT(matric) DO UPDATE SET full_name = excluded.full_name, " +
+      "email = CASE WHEN excluded.email IS NOT NULL AND excluded.email <> '' THEN excluded.email ELSE students.email END, " +
+      "active = excluded.active, updated_at = excluded.updated_at"
+    ).bind(matric, String(s.fullName || "").trim(), email || null, s.active === false ? 0 : 1, now));
   }
   for (const e of enrolments) {
     const matric = String(e.matric || "").trim().toUpperCase();
@@ -998,15 +1002,38 @@ async function rosterSync(request, env, db, requestId) {
     ).bind(key, String(appConfigInput[key]), now));
   }
 
+  // Refresh only the legacy V11 device set. Cloudflare-issued devices remain untouched.
+  statements.push(db.prepare(
+    "UPDATE devices SET revoked_at = ? WHERE source = 'V11' AND revoked_at IS NULL"
+  ).bind(now));
+  let acceptedDevices = 0;
+  for (const d of devices) {
+    const tokenHash = String(d.tokenHash || "").trim();
+    const matric = String(d.matric || "").trim().toUpperCase();
+    const email = String(d.email || "").trim().toLowerCase();
+    if (d.active !== true || !/^[A-Za-z0-9+/]{43}=$/.test(tokenHash) ||
+        !MATRIC_RE.test(matric) || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email)) continue;
+    const createdAt = Number.isFinite(Date.parse(d.createdAt)) ? new Date(d.createdAt).toISOString() : now;
+    const lastSeenAt = Number.isFinite(Date.parse(d.lastSeenAt)) ? new Date(d.lastSeenAt).toISOString() : createdAt;
+    statements.push(db.prepare(
+      "INSERT INTO devices (token_hash, matric, email, user_agent, created_at, last_seen_at, revoked_at, source) " +
+      "VALUES (?, ?, ?, ?, ?, ?, NULL, 'V11') " +
+      "ON CONFLICT(token_hash) DO UPDATE SET matric = excluded.matric, email = excluded.email, " +
+      "user_agent = excluded.user_agent, created_at = excluded.created_at, last_seen_at = excluded.last_seen_at, " +
+      "revoked_at = NULL, source = 'V11'"
+    ).bind(tokenHash, matric, email, String(d.userAgent || "").slice(0, 250), createdAt, lastSeenAt));
+    acceptedDevices++;
+  }
+
   let written = 0;
   for (let i = 0; i < statements.length; i += 75) {
     const result = await db.batch(statements.slice(i, i + 75));
     written += result.reduce((n, x) => n + Number(x.meta && x.meta.changes || 0), 0);
   }
   return json({
-    ok: true, received: { students: students.length, enrolments: enrolments.length, rules: rules.length, mappings: mappings.length },
+    ok: true, received: { students: students.length, enrolments: enrolments.length, rules: rules.length, mappings: mappings.length, activeLegacyDevices: acceptedDevices },
     writes: written, syncedAt: now,
-    note: "Roster import updates roster fields only; previously claimed student emails and device records are preserved."
+    note: "Official email bindings and active V11 device hashes were synced privately. Raw device tokens and OTP hashes are never imported; Cloudflare-issued devices are preserved."
   }, 200, requestId);
 }
 
