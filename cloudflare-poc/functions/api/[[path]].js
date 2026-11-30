@@ -311,17 +311,29 @@ async function checkIn(request, env, requestId, started) {
 }
 
 async function metrics(env, requestId, started) {
-  const result = await env.DB.prepare(
-    "SELECT 'students' AS metric, COUNT(*) AS total FROM students " +
-    "UNION ALL SELECT 'enrolments', COUNT(*) FROM enrolments " +
-    "UNION ALL SELECT 'sessions', COUNT(*) FROM sessions " +
-    "UNION ALL SELECT 'attendance', COUNT(*) FROM attendance " +
-    "UNION ALL SELECT 'sync_outbox', COUNT(*) FROM sync_outbox " +
-    "UNION ALL SELECT 'otp_challenges', COUNT(*) FROM otp_challenges " +
-    "UNION ALL SELECT 'pendingOutbox', COUNT(*) FROM sync_outbox WHERE status IN ('PENDING', 'RETRY', 'PROCESSING')"
-  ).all();
-  const counts = {};
-  (result.results || []).forEach(function (row) { counts[row.metric] = Number(row.total || 0); });
+  // D1 limits compound SELECT statements. Use scalar subqueries in one
+  // SELECT instead of UNION ALL so this metrics endpoint works on D1.
+  const row = await env.DB.prepare(
+    "SELECT " +
+    "(SELECT COUNT(*) FROM students) AS students, " +
+    "(SELECT COUNT(*) FROM enrolments) AS enrolments, " +
+    "(SELECT COUNT(*) FROM sessions) AS sessions, " +
+    "(SELECT COUNT(*) FROM attendance) AS attendance, " +
+    "(SELECT COUNT(*) FROM sync_outbox) AS sync_outbox, " +
+    "(SELECT COUNT(*) FROM otp_challenges) AS otp_challenges, " +
+    "(SELECT COUNT(*) FROM sync_outbox WHERE status IN ('PENDING', 'RETRY', 'PROCESSING')) AS pendingOutbox"
+  ).first();
+
+  const counts = {
+    students: Number(row && row.students || 0),
+    enrolments: Number(row && row.enrolments || 0),
+    sessions: Number(row && row.sessions || 0),
+    attendance: Number(row && row.attendance || 0),
+    sync_outbox: Number(row && row.sync_outbox || 0),
+    otp_challenges: Number(row && row.otp_challenges || 0),
+    pendingOutbox: Number(row && row.pendingOutbox || 0)
+  };
+
   return response({ ok: true, demoOnly: true, counts: counts }, 200, requestId, started);
 }
 
