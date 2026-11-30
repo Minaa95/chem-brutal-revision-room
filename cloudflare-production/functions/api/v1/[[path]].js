@@ -353,7 +353,7 @@ async function getSessions(request, env, db, requestId) {
     const closeAt = addMinutes(endsAt, Number(rule.close_min_after || 0));
     if (Date.parse(nowIso) < Date.parse(openFrom) || Date.parse(nowIso) > Date.parse(closeAt)) continue;
     sessions.push({
-      id: rule.rule_id + "|" + dateKey,
+      id: rule.rule_id + "|" + rule.class_code + "|" + dateKey,
       ruleId: rule.rule_id,
       classCode: rule.class_code,
       sessionType: rule.session_type,
@@ -390,12 +390,13 @@ async function resolveSession(sessionId, db) {
   const stored = await db.prepare("SELECT * FROM sessions WHERE id = ?").bind(sessionId).first();
   if (stored) return stored;
   const parts = String(sessionId).split("|");
-  if (parts.length !== 2) return null;
+  if (parts.length !== 3) return null;
   const ruleId = parts[0];
-  const dateKey = parts[1];
+  const classCode = parts[1];
+  const dateKey = parts[2];
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return null;
-  const rule = await db.prepare("SELECT * FROM session_rules WHERE rule_id = ? AND active = 1")
-    .bind(ruleId).first();
+  const rule = await db.prepare("SELECT * FROM session_rules WHERE rule_id = ? AND class_code = ? AND active = 1")
+    .bind(ruleId, classCode).first();
   if (!rule) return null;
   const date = new Date(dateKey + "T12:00:00+08:00");
   if (malaysiaWeekday(date) !== rule.weekday) return null;
