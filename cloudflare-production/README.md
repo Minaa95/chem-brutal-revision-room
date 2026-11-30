@@ -1,0 +1,180 @@
+# SMART ATTENDANCE KMS — Cloudflare production track
+
+This folder is a separate production-track application. It does not replace or modify the existing Apps Script deployment or the isolated `cloudflare-poc` demo.
+
+## Important separation
+
+- `cloudflare-poc/` remains the synthetic-data lab. Its 300 demo students and 302 pending demo outbox rows are not copied here.
+- `cloudflare-production/` uses a new, empty D1 database named `sakms-attendance-production`.
+- The GitHub repository is public. Do not commit student lists, real attendance, email addresses, campus coordinates, workbook IDs, API keys, shared secrets, or deployment URLs. The roster sync reads the private Google Sheets control database at runtime.
+- The production API refuses to run unless `APP_ENV=production` and `DEMO_MODE=false`.
+
+## Current production-track features
+
+- Student matric registration for MS/MK numbers using an 8-character email OTP.
+- OTP email delivery through the existing Apps Script `MailApp` quota (no Resend account required).
+- Hashed device tokens and remembered-device access.
+- Timetable-driven lecture/tutorial/practical session discovery using the synced KMS rules.
+- GPS validation using configurable campus zones, 100 m accuracy and 150 m radius defaults.
+- Manual attendance review requests when GPS is unavailable or outside the permitted area.
+- Lecturer dashboard protected by Cloudflare Access.
+- Manual session opening/closing and manual-review decisions.
+- D1 attendance plus a durable BKP outbox.
+- Scheduled Worker that sends approved attendance to the existing V11 Apps Script BKP resolver. Existing non-empty BKP marks remain protected by the V11 conflict checks.
+
+## 1. Create a separate production D1 database
+
+From this folder:
+
+```bash
+npm install
+npx wrangler login
+npx wrangler d1 create sakms-attendance-production
+```
+
+Copy the new database ID returned by Wrangler into BOTH:
+
+- `wrangler.toml`
+- `wrangler.worker.toml`
+
+Replace only `REPLACE_WITH_NEW_PRODUCTION_D1_DATABASE_ID`. Do not use the database ID from `sakms-cloudflare-poc`.
+
+Apply the production migrations:
+
+```bash
+npx wrangler d1 migrations apply sakms-attendance-production --remote --config wrangler.toml
+```
+
+The migration creates tables only. It contains no student rows or real KMS identifiers.
+
+## 2. Deploy the Pages application
+
+Create a new Cloudflare Pages project connected to this repository:
+
+- Project name: `sakms-attendance-production`
+- Production branch: `cloudflare-attendance-v1-dev` for the controlled build/test stage
+- Root directory: `cloudflare-production`
+- Framework preset: None
+- Build command: leave blank
+- Build output directory: `public`
+- D1 binding name: `DB`
+- D1 database: `sakms-attendance-production`
+
+Keep the Pages D1 binding aligned with `wrangler.toml`.
+
+## 3. Configure Pages variables and secrets
+
+Set these non-secret variables in the Pages production environment:
+
+- `APP_ENV=production`
+- `DEMO_MODE=false`
+- `MAX_ACCURACY_M=100`
+- `GEOFENCE_RADIUS_M=150`
+- `LECTURE_LAT`, `LECTURE_LNG`
+- `LAB_LAT`, `LAB_LNG`
+- `CF_ACCESS_TEAM_DOMAIN` (Cloudflare Access team domain, without https://)
+- `CF_ACCESS_AUD` (the Access application's audience tag)
+- `ADMIN_EMAILS` (comma-separated allow-list of lecturer/admin email addresses)
+
+Set these as Pages secrets:
+
+- `OTP_PEPPER` — long random value, at least 24 characters
+- `TOKEN_PEPPER` — a different long random value
+- `RATE_LIMIT_PEPPER` — another different long random value
+- `ROSTER_SYNC_SECRET` — long random value
+- `GAS_WEBAPP_URL` — existing V11 Apps Script Web App URL ending in `/exec`
+- `GAS_BRIDGE_SECRET` — long random value shared with the Apps Script Script Property `CLOUDFLARE_INGEST_SECRET`
+
+Do not put any of these values in GitHub.
+
+## 4. Configure Cloudflare Access for the lecturer dashboard
+
+Create a self-hosted Access application for the Pages hostname. Protect BOTH:
+
+- `/admin.html`
+- `/api/v1/admin/*`
+
+Allow only the lecturer/admin email address(es) listed in `ADMIN_EMAILS`. The Pages API verifies the signed `CF-Access-Jwt-Assertion`; it does not trust a plain email header.
+
+The student portal at `/` remains available without Cloudflare Access.
+
+## 5. Add the two Apps Script bridge files
+
+In the existing V11 Apps Script project:
+
+1. Add the contents of `apps-script/CloudflareRosterSync.gs` as a new script file.
+2. Add the contents of `apps-script/CloudflareAttendanceBridge.gs` as a new script file.
+3. In the existing `externalStudentApiDispatchV10_` switch, add these two cases:
+
+```javascript
+case 'cloudflareSendOtpV1':
+  return cloudflareSendOtpV1_(args[0] || '', args[1] || '', args[2] || '', args[3] || '');
+
+case 'cloudflareAttendanceBridgeV1':
+  return cloudflareAttendanceBridgeV1_(args[0] || {}, args[1] || '');
+```
+
+4. In Apps Script Project Settings → Script Properties, set:
+   - `CLOUDFLARE_INGEST_SECRET` = the same value as Pages/Worker `GAS_BRIDGE_SECRET`
+   - `CLOUDFLARE_PRODUCTION_API_URL` = the production Pages origin, e.g. `https://your-project.pages.dev`
+   - `CLOUDFLARE_ROSTER_SYNC_SECRET` = the same value as Pages `ROSTER_SYNC_SECRET`
+5. Save and deploy the existing Apps Script Web App as a new version. Keep its existing V11 access settings.
+6. Run `cloudflareRosterSyncV1()` once from the Apps Script editor and inspect the returned counts.
+
+The roster sync sends matric number, official name, active status, enrolments, timetable rules and BKP mapping metadata directly from the private control spreadsheet to D1. It deliberately does NOT send claimed email addresses, device tokens, OTP records, attendance history or absence-document URLs.
+
+## 6. Deploy the scheduled BKP sync Worker
+
+Use the same production D1 ID in `wrangler.worker.toml`. Configure these Worker secrets:
+
+- `GAS_WEBAPP_URL`
+- `GAS_BRIDGE_SECRET`
+
+Then deploy:
+
+```bash
+npx wrangler deploy --config wrangler.worker.toml
+```
+
+The Worker runs every minute and processes up to five ready outbox events per run. It retries transient Apps Script/BKP errors with backoff and sends conflicts to REVIEW rather than overwriting existing marks.
+
+## 7. First verification checklist
+
+1. Open `/api/v1/health`. Confirm D1, OTP bridge and geofence are configured.
+2. Confirm the roster sync report contains the expected active student, enrolment, 17 timetable-rule and 12 BKP-mapping counts.
+3. Test student registration with an agreed test identity and confirm the OTP arrives by email.
+4. Confirm a remembered device can reload the portal without requesting another OTP.
+5. Test GPS inside the configured campus zone and verify a single D1 attendance record is created.
+6. Test a second check-in for the same session; it must return ALREADY_RECORDED.
+7. Confirm the BKP outbox is processed by the scheduled Worker and the official BKP cell is re-read and verified by the existing V11 Apps Script resolver.
+8. Test a non-empty BKP cell; it must be sent to REVIEW/CONFLICT and never overwritten.
+9. Test the lecturer Access dashboard and manual-review approval.
+10. Keep the existing Apps Script attendance portal available as rollback until the pilot passes.
+
+## API routes
+
+Student:
+- `GET /api/v1/health`
+- `POST /api/v1/auth/request-otp`
+- `POST /api/v1/auth/verify-otp`
+- `GET /api/v1/me`
+- `GET /api/v1/sessions`
+- `POST /api/v1/attendance/check-in`
+- `POST /api/v1/attendance/manual-request`
+
+Lecturer (Cloudflare Access required):
+- `GET /api/v1/admin/overview`
+- `GET /api/v1/admin/classes`
+- `GET /api/v1/admin/roster?classCode=...&type=...`
+- `GET /api/v1/admin/manual-review/pending`
+- `GET /api/v1/admin/sessions/open`
+- `POST /api/v1/admin/sessions/manual`
+- `POST /api/v1/admin/sessions/close`
+- `POST /api/v1/admin/manual-review/decision`
+
+Roster import (shared-secret protected):
+- `POST /api/v1/admin/roster-sync`
+
+## Known next integration item
+
+The Apps Script bridge currently mirrors approved attendance into V11 and reuses its existing BKP resolver. The next integration pass should also mirror a newly opened Cloudflare manual session into the V11 `SESSIONS` tab immediately, so the existing absence-finalisation workflow can see manual sessions even before the first student checks in.
