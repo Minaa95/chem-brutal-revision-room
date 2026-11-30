@@ -99,6 +99,13 @@ function cloudflareSessionBridgeV1_(payload, suppliedSecret) {
     }
   }
 
+  if (action === 'OPEN' && rowNumber > 0) {
+    var existingStatus = String(rows[rowNumber - 1][h.STATUS] || '').trim().toUpperCase();
+    if (['CLOSED_MANUAL','CLOSED_AUTO','FINALIZED'].indexOf(existingStatus) !== -1) {
+      return { ok: true, action: 'OPEN', sessionId: sessionId, message: 'Sesi telah ditutup dalam Apps Script; status tidak dibuka semula.' };
+    }
+  }
+
   var startAt = payload.startsAt ? new Date(payload.startsAt) : now_();
   var endAt = payload.endsAt ? new Date(payload.endsAt) : startAt;
   var openAt = payload.openFrom ? new Date(payload.openFrom) : startAt;
