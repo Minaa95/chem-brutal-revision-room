@@ -1,5 +1,6 @@
 const API="/api/v1";
 const $=id=>document.getElementById(id);
+let classOptions=[];
 
 async function api(path,options={}){
   const response=await fetch(API+path,{
@@ -25,6 +26,7 @@ function showMessage(id,text,type){
 
 async function loadClasses(){
   const data=await api("/admin/classes");
+  classOptions=data.classes||[];
   const select=$("classSelect");
   const current=select.value;
   select.replaceChildren();
@@ -40,6 +42,56 @@ async function loadClasses(){
     select.appendChild(option);
   }
   if(current)select.value=current;
+  updateTypesForClass();
+  await loadReplacementDates();
+}
+
+function updateTypesForClass(){
+  const classCode=$("classSelect").value;
+  const types=[...new Set(classOptions.filter(x=>x.classCode===classCode).map(x=>x.sessionType))];
+  const select=$("typeSelect");
+  const current=select.value;
+  select.replaceChildren();
+  types.forEach(type=>{
+    const option=document.createElement("option");
+    option.value=type;
+    option.textContent=type==="LECTURE"?"Kuliah":type==="TUTORIAL"?"Tutorial":"Amali";
+    select.appendChild(option);
+  });
+  if(types.includes(current))select.value=current;
+}
+
+async function loadReplacementDates(){
+  const select=$("replacementDate");
+  select.replaceChildren();
+  const placeholder=document.createElement("option");
+  placeholder.value="";
+  placeholder.textContent="Memuatkan tarikh BKP...";
+  select.appendChild(placeholder);
+  const classCode=$("classSelect").value;
+  const type=$("typeSelect").value;
+  if(!classCode||!type)return;
+  try{
+    const data=await api("/admin/replacement-dates?classCode="+encodeURIComponent(classCode)+"&type="+encodeURIComponent(type));
+    const dates=(data.options&&data.options.dates)||[];
+    select.replaceChildren();
+    const first=document.createElement("option");
+    first.value="";
+    first.textContent=dates.length?"Pilih tarikh BKP asal":"Tiada tarikh BKP tersedia";
+    select.appendChild(first);
+    dates.forEach(date=>{
+      const option=document.createElement("option");
+      option.value=date;
+      option.textContent=date;
+      select.appendChild(option);
+    });
+  }catch(error){
+    select.replaceChildren();
+    const option=document.createElement("option");
+    option.value="";
+    option.textContent="Tarikh BKP tidak dapat dimuatkan";
+    select.appendChild(option);
+  }
 }
 
 async function loadOverview(){
@@ -136,4 +188,6 @@ async function refreshAll(){
 
 $("refreshAdmin").addEventListener("click",refreshAll);
 $("openSessionButton").addEventListener("click",openManualSession);
+$("classSelect").addEventListener("change",()=>{updateTypesForClass();loadReplacementDates();});
+$("typeSelect").addEventListener("change",loadReplacementDates);
 refreshAll();
