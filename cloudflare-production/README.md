@@ -115,6 +115,9 @@ case 'cloudflareAttendanceBridgeV1':
 
 case 'cloudflareSessionBridgeV1':
   return cloudflareSessionBridgeV1_(args[0] || {}, args[1] || '');
+
+case 'cloudflareGetReplacementDatesV1':
+  return cloudflareGetReplacementDatesV1_(args[0] || '', args[1] || '', args[2] || '');
 ```
 
 4. In Apps Script Project Settings → Script Properties, set:
@@ -168,6 +171,7 @@ Student:
 Lecturer (Cloudflare Access required):
 - `GET /api/v1/admin/overview`
 - `GET /api/v1/admin/classes`
+- `GET /api/v1/admin/replacement-dates?classCode=...&type=...`
 - `GET /api/v1/admin/roster?classCode=...&type=...`
 - `GET /api/v1/admin/manual-review/pending`
 - `GET /api/v1/admin/sessions/open`
