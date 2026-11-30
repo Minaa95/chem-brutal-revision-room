@@ -6,7 +6,7 @@ This folder is a separate production-track application. It does not replace or m
 
 - `cloudflare-poc/` remains the synthetic-data lab. Its 300 demo students and 302 pending demo outbox rows are not copied here.
 - `cloudflare-production/` uses a new, empty D1 database named `sakms-attendance-production`.
-- The GitHub repository is public. Do not commit student lists, real attendance, email addresses, campus coordinates, workbook IDs, API keys, shared secrets, or deployment URLs. The roster sync reads the private Google Sheets control database at runtime.
+- The GitHub repository is public and contains code only. Never commit student lists, real attendance, email addresses, campus coordinates, workbook IDs, API keys, shared secrets, or deployment URLs. Student data is transferred at runtime over authenticated HTTPS from the private Google Sheets control database directly into the private D1 database in the owner's Cloudflare account; it is not written into GitHub.
 - The production API refuses to run unless `APP_ENV=production` and `DEMO_MODE=false`.
 
 ## Current production-track features
@@ -181,4 +181,4 @@ Lecturer (Cloudflare Access required):
 Roster import (shared-secret protected):
 - `POST /api/v1/admin/roster-sync`
 
-Manual Cloudflare sessions are also mirrored into the V11 `SESSIONS` tab with `RULE_ID=MANUAL`, `STATUS=MANUAL_OPEN` and `REPLACEMENT_FOR_DATES`. Closing a session mirrors `CLOSED_MANUAL`, preserving the existing absence-finalisation workflow.
+Manual Cloudflare sessions are also mirrored into the V11 `SESSIONS` tab with `RULE_ID=MANUAL`, `STATUS=MANUAL_OPEN` and `REPLACEMENT_FOR_DATES`. Closing a session mirrors `CLOSED_MANUAL`, preserving the existing absence-finalisation workflow. Migration `0003_device_source.sql` separates imported V11 device hashes from newly issued Cloudflare devices so roster refreshes can update legacy revocations without touching Cloudflare-issued devices.
