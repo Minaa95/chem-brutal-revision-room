@@ -1,0 +1,14 @@
+name = "sakms-attendance-bkp-worker"
+main = "worker/index.js"
+compatibility_date = "2026-11-30"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "sakms-attendance-production"
+database_id = "REPLACE_WITH_NEW_PRODUCTION_D1_DATABASE_ID"
+
+[triggers]
+crons = ["* * * * *"]
+
+[vars]
+APP_ENV = "production"
