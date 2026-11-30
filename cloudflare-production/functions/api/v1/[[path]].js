@@ -765,40 +765,98 @@ async function adminRoster(db, request, requestId) {
   return json({ ok: true, classCode: classCode, sessionType: type, students: rows.results || [] }, 200, requestId);
 }
 
-async function adminOpenManualSession(db, request, requestId, adminEmail) {
+async function adminOpenManualSession(env, db, request, requestId, adminEmail) {
   const body = await readJson(request);
-  const classCode = String(body.classCode || "").trim();
+  const classCode = String(body.classCode || "").trim().toUpperCase();
   const type = String(body.sessionType || "").trim().toUpperCase();
   const duration = Number(body.durationMinutes || 60);
   if (!classCode || !["LECTURE","TUTORIAL","PRACTICAL"].includes(type) || ![30,60,90,120,150,180].includes(duration)) {
     return fail("Maklumat kelas gantian tidak sah.", 400, requestId, "INVALID_MANUAL_SESSION");
   }
+
   const count = await db.prepare(
     "SELECT COUNT(*) AS total FROM enrolments WHERE class_code = ? AND session_type = ? AND active = 1"
   ).bind(classCode, type).first();
   if (!Number(count && count.total || 0)) return fail("Tiada pelajar aktif berdaftar untuk kelas ini.", 404, requestId, "CLASS_NOT_FOUND");
 
+  const replacementDates = Array.isArray(body.replacementForDates)
+    ? [...new Set(body.replacementForDates.map(x => String(x).trim()).filter(x => /^\\d{4}-\\d{2}-\\d{2}$/.test(x)))].sort()
+    : [];
+  if (!replacementDates.length || replacementDates.length > 12) {
+    return fail("Pilih antara 1 hingga 12 tarikh BKP asal yang sah.", 400, requestId, "REPLACEMENT_DATES_REQUIRED");
+  }
+
+  // Revalidate against the real BKP date headers on the server; the browser list is not trusted.
+  let officialDates;
+  try {
+    const options = await callGasDispatch(env, "cloudflareGetReplacementDatesV1", [classCode, type]);
+    officialDates = new Set(Array.isArray(options.dates) ? options.dates : []);
+  } catch (error) {
+    console.error("BKP date validation unavailable", requestId, error && error.message ? error.message : "validation error");
+    return fail("Tarikh BKP rasmi tidak dapat disahkan sekarang. Sesi tidak dibuka; cuba semula.", 503, requestId, "BKP_DATE_VALIDATION_UNAVAILABLE");
+  }
+  if (!replacementDates.every(date => officialDates.has(date))) {
+    return fail("Satu atau lebih tarikh tiada dalam lajur tarikh BKP rasmi kelas ini.", 400, requestId, "INVALID_BKP_REPLACEMENT_DATE");
+  }
+
   const now = new Date();
-  const startsAt = now.toISOString();
+  const nowIso = now.toISOString();
+  const sessionDate = malaysiaDate(now);
+  const appConfig = await getAppConfig(db);
+  if (!isTeachingDateAllowed(sessionDate, appConfig)) {
+    return fail("Tarikh hari ini berada dalam cuti atau tempoh pengajaran yang dikecualikan.", 409, requestId, "NON_TEACHING_DATE");
+  }
+
+  const localClock = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kuala_Lumpur", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+  }).format(now);
+  const clockParts = localClock.split(":").map(Number);
+  if (clockParts[0] * 60 + clockParts[1] + duration >= 1440) {
+    return fail("Tempoh sesi tidak boleh melangkaui tengah malam.", 400, requestId, "SESSION_CROSSES_MIDNIGHT");
+  }
+
+  const weekday = malaysiaWeekday(now);
+  const scheduledRules = await db.prepare(
+    "SELECT * FROM session_rules WHERE class_code = ? AND session_type = ? AND active = 1 AND weekday = ? " +
+    "AND (valid_from IS NULL OR valid_from <= ?) AND (valid_until IS NULL OR valid_until >= ?)"
+  ).bind(classCode, type, weekday, sessionDate, sessionDate).all();
+  for (const rule of scheduledRules.results || []) {
+    const scheduledOpen = addMinutes(localDateTimeIso(sessionDate, rule.start_time), -Number(rule.open_min_before || 0));
+    const scheduledClose = addMinutes(localDateTimeIso(sessionDate, rule.end_time), Number(rule.close_min_after || 0));
+    if (Date.parse(scheduledOpen) <= now.getTime() && Date.parse(scheduledClose) >= now.getTime()) {
+      return fail("Kelas ini sudah mempunyai sesi berjadual yang aktif. Tutup atau tunggu sesi tersebut tamat dahulu.", 409, requestId, "SCHEDULED_SESSION_ACTIVE");
+    }
+  }
+
+  const existingManual = await db.prepare(
+    "SELECT id FROM sessions WHERE class_code = ? AND session_type = ? AND is_manual = 1 " +
+    "AND status = 'OPEN' AND open_from <= ? AND close_at >= ? LIMIT 1"
+  ).bind(classCode, type, nowIso, nowIso).first();
+  if (existingManual) return fail("Sesi gantian kelas ini masih aktif.", 409, requestId, "MANUAL_SESSION_ALREADY_OPEN");
+
+  const startsAt = nowIso;
   const endsAt = new Date(now.getTime() + duration * 60000).toISOString();
-  const closeAt = addMinutes(endsAt, 15);
-  const id = "MANUAL|" + crypto.randomUUID();
-  const replacementDates = Array.isArray(body.replacementForDates) ? body.replacementForDates.filter(x => /^\d{4}-\d{2}-\d{2}$/.test(String(x))) : [];
-  if (!replacementDates.length) return fail("Pilih sekurang-kurangnya satu tarikh BKP asal bagi kelas gantian.", 400, requestId, "REPLACEMENT_DATES_REQUIRED");
+  // Match V11 manual-session semantics: check-in closes at the selected end time.
+  const closeAt = endsAt;
+  const id = "MANUAL|" + classCode + "|" + sessionDate + "|" + crypto.randomUUID();
+  const note = String(body.notes || "").trim().slice(0, 500);
+  const sessionNote = "SESI GANTIAN dibuka melalui Cloudflare. Menggantikan tarikh BKP: " +
+    replacementDates.join("; ") + "." + (note ? " Catatan: " + note : "");
+
   await db.prepare(
     "INSERT INTO sessions " +
-    "(id, class_code, session_type, session_date, starts_at, ends_at, open_from, close_at, status, is_manual, replacement_dates_json, notes, created_by, created_at) " +
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', 1, ?, ?, ?, ?)"
+    "(id, rule_id, class_code, session_type, session_date, starts_at, ends_at, open_from, close_at, status, is_manual, replacement_dates_json, notes, created_by, created_at) " +
+    "VALUES (?, 'MANUAL', ?, ?, ?, ?, ?, ?, ?, 'OPEN', 1, ?, ?, ?, ?)"
   ).bind(
-    id, classCode, type, malaysiaDate(now), startsAt, endsAt, startsAt, closeAt,
-    JSON.stringify(replacementDates), String(body.notes || "").slice(0, 500), adminEmail, startsAt
+    id, classCode, type, sessionDate, startsAt, endsAt, startsAt, closeAt,
+    JSON.stringify(replacementDates), sessionNote, adminEmail, startsAt
   ).run();
 
   const sessionPayload = {
     action: "OPEN", sessionId: id, ruleId: "MANUAL", classCode: classCode,
-    sessionType: type, sessionDate: malaysiaDate(now), startsAt: startsAt,
+    sessionType: type, sessionDate: sessionDate, startsAt: startsAt,
     endsAt: endsAt, openFrom: startsAt, closeAt: closeAt,
-    replacementForDates: replacementDates, notes: String(body.notes || "").slice(0, 500)
+    replacementForDates: replacementDates, notes: sessionNote
   };
   await db.prepare(
     "INSERT INTO sync_outbox (id, dedupe_key, event_type, payload_json, status, attempts, created_at, next_attempt_at) " +
@@ -808,7 +866,7 @@ async function adminOpenManualSession(db, request, requestId, adminEmail) {
   await db.prepare(
     "INSERT INTO audit_log (id, actor, action, entity_type, entity_id, details_json, created_at) " +
     "VALUES (?, ?, 'MANUAL_SESSION_OPENED', 'SESSION', ?, ?, ?)"
-  ).bind(crypto.randomUUID(), adminEmail, id, JSON.stringify({ classCode: classCode, sessionType: type, durationMinutes: duration }), startsAt).run();
+  ).bind(crypto.randomUUID(), adminEmail, id, JSON.stringify({ classCode: classCode, sessionType: type, durationMinutes: duration, replacementDates: replacementDates }), startsAt).run();
 
   return json({ ok: true, sessionId: id, startsAt: startsAt, endsAt: endsAt, message: "Sesi gantian berjaya dibuka." }, 201, requestId);
 }
@@ -1089,7 +1147,7 @@ export async function onRequest(context) {
       if (method === "GET" && path === "/admin/manual-review/pending") return await adminPendingReviews(db, requestId);
       if (method === "GET" && path === "/admin/sessions/open") return await adminOpenSessions(db, requestId);
       if (method === "GET" && path === "/admin/roster") return await adminRoster(db, request, requestId);
-      if (method === "POST" && path === "/admin/sessions/manual") return await adminOpenManualSession(db, request, requestId, adminEmail);
+      if (method === "POST" && path === "/admin/sessions/manual") return await adminOpenManualSession(env, db, request, requestId, adminEmail);
       if (method === "POST" && path === "/admin/sessions/close") return await adminCloseManualSession(db, request, requestId, adminEmail);
       if (method === "POST" && path === "/admin/manual-review/decision") return await adminDecideManual(db, request, requestId, adminEmail);
       return fail("Admin endpoint not found.", 404, requestId, "NOT_FOUND");
