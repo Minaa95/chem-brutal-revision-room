@@ -223,7 +223,24 @@ function cloudflareAttendanceBridgeV1_(payload, suppliedSecret) {
     }
   }
 
-  ensureSessionRecord_(session);
+  if (session.manual) {
+    cloudflareSessionBridgeV1_({
+      action: 'OPEN',
+      sessionId: session.sessionId,
+      ruleId: 'MANUAL',
+      classCode: session.classTab,
+      sessionType: session.type,
+      sessionDate: session.date,
+      startsAt: session.start,
+      endsAt: session.end,
+      openFrom: session.openFrom,
+      closeAt: session.closeAt,
+      replacementForDates: session.replacementForDates,
+      notes: session.notes
+    }, suppliedSecret);
+  } else {
+    ensureSessionRecord_(session);
+  }
 
   if (existingRow < 0) {
     var row = new Array(log.getLastColumn()).fill('');
