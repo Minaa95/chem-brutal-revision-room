@@ -846,7 +846,7 @@ async function adminOpenManualSession(env, db, request, requestId, adminEmail) {
   await db.prepare(
     "INSERT INTO sessions " +
     "(id, rule_id, class_code, session_type, session_date, starts_at, ends_at, open_from, close_at, status, is_manual, replacement_dates_json, notes, created_by, created_at) " +
-    "VALUES (?, 'MANUAL', ?, ?, ?, ?, ?, ?, ?, 'OPEN', 1, ?, ?, ?, ?)"
+    "VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, 'OPEN', 1, ?, ?, ?, ?)"
   ).bind(
     id, classCode, type, sessionDate, startsAt, endsAt, startsAt, closeAt,
     JSON.stringify(replacementDates), sessionNote, adminEmail, startsAt
