@@ -412,7 +412,13 @@ async function getSessions(request, env, db, requestId) {
 
 async function resolveSession(sessionId, db) {
   const stored = await db.prepare("SELECT * FROM sessions WHERE id = ?").bind(sessionId).first();
-  if (stored) return stored;
+  if (stored) {
+    if (Number(stored.is_manual || 0) !== 1) {
+      const storedConfig = await getAppConfig(db);
+      if (!isTeachingDateAllowed(stored.session_date, storedConfig)) return null;
+    }
+    return stored;
+  }
   const parts = String(sessionId).split("|");
   if (parts.length !== 3) return null;
   const ruleId = parts[0];
