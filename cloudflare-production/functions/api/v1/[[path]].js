@@ -1060,27 +1060,28 @@ async function rosterSync(request, env, db, requestId) {
     ).bind(key, String(appConfigInput[key]), now));
   }
 
-  // Refresh only the legacy V11 device set. Cloudflare-issued devices remain untouched.
-  statements.push(db.prepare(
-    "UPDATE devices SET revoked_at = ? WHERE source = 'V11' AND revoked_at IS NULL"
-  ).bind(now));
+  // Upsert every V11 device hash with its current active/revoked state.
   let acceptedDevices = 0;
+  let activeLegacyDevices = 0;
   for (const d of devices) {
     const tokenHash = String(d.tokenHash || "").trim();
     const matric = String(d.matric || "").trim().toUpperCase();
     const email = String(d.email || "").trim().toLowerCase();
-    if (d.active !== true || !/^[A-Za-z0-9+/]{43}=$/.test(tokenHash) ||
+    if (!/^[A-Za-z0-9+/]{43}=$/.test(tokenHash) ||
         !MATRIC_RE.test(matric) || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) continue;
     const createdAt = Number.isFinite(Date.parse(d.createdAt)) ? new Date(d.createdAt).toISOString() : now;
     const lastSeenAt = Number.isFinite(Date.parse(d.lastSeenAt)) ? new Date(d.lastSeenAt).toISOString() : createdAt;
+    const isActive = d.active === true;
+    const revokedAt = isActive ? null : now;
     statements.push(db.prepare(
       "INSERT INTO devices (token_hash, matric, email, user_agent, created_at, last_seen_at, revoked_at, source) " +
-      "VALUES (?, ?, ?, ?, ?, ?, NULL, 'V11') " +
+      "VALUES (?, ?, ?, ?, ?, ?, ?, 'V11') " +
       "ON CONFLICT(token_hash) DO UPDATE SET matric = excluded.matric, email = excluded.email, " +
       "user_agent = excluded.user_agent, created_at = excluded.created_at, last_seen_at = excluded.last_seen_at, " +
-      "revoked_at = NULL, source = 'V11'"
-    ).bind(tokenHash, matric, email, String(d.userAgent || "").slice(0, 250), createdAt, lastSeenAt));
+      "revoked_at = excluded.revoked_at, source = 'V11'"
+    ).bind(tokenHash, matric, email, String(d.userAgent || "").slice(0, 250), createdAt, lastSeenAt, revokedAt));
     acceptedDevices++;
+    if (isActive) activeLegacyDevices++;
   }
 
   let written = 0;
@@ -1089,7 +1090,7 @@ async function rosterSync(request, env, db, requestId) {
     written += result.reduce((n, x) => n + Number(x.meta && x.meta.changes || 0), 0);
   }
   return json({
-    ok: true, received: { students: students.length, enrolments: enrolments.length, rules: rules.length, mappings: mappings.length, activeLegacyDevices: acceptedDevices },
+    ok: true, received: { students: students.length, enrolments: enrolments.length, rules: rules.length, mappings: mappings.length, legacyDeviceRecords: acceptedDevices, activeLegacyDevices: activeLegacyDevices },
     writes: written, syncedAt: now,
     note: "Official email bindings and active V11 device hashes were synced privately. Raw device tokens and OTP hashes are never imported; Cloudflare-issued devices are preserved."
   }, 200, requestId);
