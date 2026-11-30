@@ -447,6 +447,27 @@ async function createManualReview(db, device, session, gps, reason) {
   }, 202);
 }
 
+async function manualRequest(request, env, db, requestId) {
+  const device = await requireDevice(request, env, db);
+  if (!device) return fail("Peranti ini belum didaftarkan. Sila daftar semula.", 401, requestId, "DEVICE_NOT_REGISTERED");
+  const body = await readJson(request);
+  const session = await resolveSession(String(body.sessionId || "").trim(), db);
+  if (!session || session.status !== "OPEN") return fail("Sesi ini tidak dibuka sekarang atau bukan untuk kelas anda.", 404, requestId, "SESSION_NOT_OPEN");
+  const now = Date.now();
+  if (Date.parse(session.open_from) > now || Date.parse(session.close_at) < now) {
+    return fail("Sesi ini berada di luar tempoh kehadiran.", 409, requestId, "SESSION_OUTSIDE_WINDOW");
+  }
+  const enrolled = await db.prepare(
+    "SELECT 1 AS ok FROM enrolments WHERE matric = ? AND class_code = ? AND session_type = ? AND active = 1"
+  ).bind(device.matric, session.class_code, session.session_type).first();
+  if (!enrolled) return fail("Anda tidak berdaftar untuk kelas ini.", 403, requestId, "NOT_ENROLLED");
+  return await createManualReview(
+    db, device, session,
+    { status: "NOT_PROVIDED", accuracy: null, distance: null },
+    "Pelajar memohon pengesahan kehadiran secara manual."
+  );
+}
+
 async function checkIn(request, env, db, requestId) {
   const device = await requireDevice(request, env, db);
   if (!device) return fail("Peranti ini belum didaftarkan. Sila daftar semula.", 401, requestId, "DEVICE_NOT_REGISTERED");
@@ -496,13 +517,13 @@ async function checkIn(request, env, db, requestId) {
     nearest = zones.map(z => ({ name: z.name, distance: haversine(lat, lng, z.lat, z.lng) }))
       .sort((a, b) => a.distance - b.distance)[0];
   }
-  if (!validGps || !zones.length || accuracy > maxAccuracy || !nearest || nearest.distance > radius) {
+  if (!zones.length) return fail("Tetapan lokasi kampus belum lengkap. Hubungi pentadbir sistem.", 503, requestId, "GEOFENCE_NOT_CONFIGURED");
+  if (!validGps || accuracy > maxAccuracy || !nearest || nearest.distance > radius) {
     const reason = !validGps ? "GPS tidak dapat memberikan lokasi yang sah." :
-      !zones.length ? "Tetapan lokasi kampus belum lengkap." :
       accuracy > maxAccuracy ? "Ketepatan GPS melebihi " + maxAccuracy + " meter." :
       "Lokasi berada di luar radius kampus yang dibenarkan.";
     const gps = {
-      status: !validGps ? "INVALID_GPS" : !zones.length ? "GEOFENCE_NOT_CONFIGURED" : nearest ? nearest.name : "UNKNOWN",
+      status: !validGps ? "INVALID_GPS" : nearest ? nearest.name : "UNKNOWN",
       accuracy: validGps ? accuracy : null,
       distance: nearest ? Math.round(nearest.distance) : null
     };
@@ -882,6 +903,7 @@ export async function onRequest(context) {
     if (method === "GET" && path === "/me") return await getMe(request, env, db, requestId);
     if (method === "GET" && path === "/sessions") return await getSessions(request, env, db, requestId);
     if (method === "POST" && path === "/attendance/check-in") return await checkIn(request, env, db, requestId);
+    if (method === "POST" && path === "/attendance/manual-request") return await manualRequest(request, env, db, requestId);
 
     if (path.startsWith("/admin/") || path === "/admin") {
       let adminEmail;
