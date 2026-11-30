@@ -143,7 +143,21 @@ npx wrangler deploy --config wrangler.worker.toml
 
 The Worker runs every minute and processes up to five ready outbox events per run. It retries transient Apps Script/BKP errors with backoff and sends conflicts to REVIEW rather than overwriting existing marks.
 
-## 7. First verification checklist
+## 7. One-click deployment from GitHub Actions
+
+After creating the production D1 database and the Pages project:
+
+1. Put the same production D1 database ID in `wrangler.toml` and `wrangler.worker.toml`.
+2. In GitHub repository Settings → Secrets and variables → Actions, add:
+   - `CLOUDFLARE_API_TOKEN` — token with D1 Edit, Workers Scripts Edit and Pages Edit permissions.
+   - `CLOUDFLARE_ACCOUNT_ID` — your Cloudflare account ID.
+3. In GitHub Actions, run **Deploy SMART ATTENDANCE KMS production** manually.
+
+The workflow checks that both Wrangler files use the same non-placeholder production D1 ID, applies migrations, deploys the Pages app, and deploys the scheduled BKP Worker. It does not overwrite the existing `sakms-attendance-lab` proof-of-concept project or its `sakms-cloudflare-poc` database.
+
+Runtime secrets and Cloudflare Access policies must still be configured in the Cloudflare dashboard before the student portal or lecturer dashboard is used.
+
+## 8. First verification checklist
 
 1. Open `/api/v1/health`. Confirm D1, OTP bridge and geofence are configured.
 2. Confirm the roster sync report contains the expected active student, enrolment, 17 timetable-rule and 12 BKP-mapping counts.
