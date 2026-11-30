@@ -16,6 +16,45 @@
  * conflict checks, verification and retry worker. It never overwrites S/O marks.
  */
 
+/**
+ * Send a Cloudflare-generated OTP through the existing Apps Script MailApp quota.
+ * The OTP itself is never written to the control spreadsheet or Apps Script cache.
+ */
+function cloudflareSendOtpV1_(emailInput, nameInput, otpInput, suppliedSecret) {
+  var expected = String(PropertiesService.getScriptProperties().getProperty('CLOUDFLARE_INGEST_SECRET') || '');
+  var supplied = String(suppliedSecret || '');
+  if (!expected || expected.length < 24 || !cloudflareSecretEqualV1_(expected, supplied)) {
+    throw new Error('Akses penghantaran OTP tidak dibenarkan.');
+  }
+  var email = String(emailInput || '').trim().toLowerCase();
+  var name = String(nameInput || 'pelajar').trim();
+  var otp = String(otpInput || '').trim().toUpperCase();
+  if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email) || !/^[A-F0-9]{8}$/.test(otp)) {
+    throw new Error('Maklumat e-mel atau OTP tidak sah.');
+  }
+  if (MailApp.getRemainingDailyQuota() < 1) {
+    throw new Error('Kuota e-mel pengesahan hari ini telah habis.');
+  }
+  MailApp.sendEmail({
+    to: email,
+    subject: 'Kod pengesahan SMART ATTENDANCE KMS',
+    name: 'SMART ATTENDANCE KMS',
+    body: [
+      'Salam ' + (name || 'pelajar') + ',',
+      '',
+      'Kod pengesahan SMART ATTENDANCE KMS anda ialah:',
+      '',
+      otp,
+      '',
+      'Kod ini sah selama 10 minit dan hanya boleh digunakan sekali.',
+      'Jika anda tidak meminta kod ini, abaikan e-mel ini.',
+      '',
+      'SMART ATTENDANCE KMS'
+    ].join('\\n')
+  });
+  return { ok: true, message: 'Kod pengesahan telah dihantar.' };
+}
+
 function cloudflareAttendanceBridgeV1_(payload, suppliedSecret) {
   var expected = String(PropertiesService.getScriptProperties().getProperty('CLOUDFLARE_INGEST_SECRET') || '');
   var supplied = String(suppliedSecret || '');
