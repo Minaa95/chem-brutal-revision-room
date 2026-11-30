@@ -1,0 +1,1 @@
+ALTER TABLE sessions ADD COLUMN bkp_target_rule TEXT NOT NULL DEFAULT 'SAME_DATE';
