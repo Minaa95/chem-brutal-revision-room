@@ -46,10 +46,18 @@ function cloudflareRosterSyncV1() {
 
   var configRows = tabRows('CONFIG');
   var config = {};
+  function configText(key, value) {
+    if (value instanceof Date && !isNaN(value.getTime())) {
+      var dateKeys = ['SEMESTER_START','SEMESTER_END','TIMETABLE_VALID_FROM','TIMETABLE_VALID_UNTIL','PUBLIC_HOLIDAY_DATES'];
+      if (dateKeys.indexOf(key) !== -1) return Utilities.formatDate(value, APP.TZ, 'yyyy-MM-dd');
+    }
+    return String(value == null ? '' : value).trim();
+  }
   if (configRows.length) {
     var ch = headers(configRows[0]);
     configRows.slice(1).forEach(function(r) {
-      config[String(r[ch.KEY] || '').trim()] = String(r[ch.VALUE] || '').trim();
+      var key = String(r[ch.KEY] || '').trim();
+      config[key] = configText(key, r[ch.VALUE]);
     });
   }
 
