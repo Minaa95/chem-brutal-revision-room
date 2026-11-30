@@ -33,6 +33,19 @@ active = db.execute(
 ).fetchone()[0]
 assert active == 2, f"expected two active devices for one student, got {active}"
 
+# Multiple manual sessions can coexist on the same date across different classes.
+for session_id, class_code in (
+    ("MANUAL|S1K3T2|2026-11-30|one", "S1K3T2"),
+    ("MANUAL|S1K3T3|2026-11-30|two", "S1K3T3"),
+):
+    db.execute(
+        "INSERT INTO sessions (id, rule_id, class_code, session_type, session_date, starts_at, ends_at, open_from, close_at, status, is_manual, created_at) "
+        "VALUES (?, NULL, ?, 'LECTURE', '2026-11-30', '2026-11-30T02:00:00Z', '2026-11-30T03:00:00Z', "
+        "'2026-11-30T02:00:00Z', '2026-11-30T03:00:00Z', 'OPEN', 1, '2026-11-30T02:00:00Z')",
+        (session_id, class_code),
+    )
+assert db.execute("SELECT COUNT(*) FROM sessions WHERE is_manual = 1").fetchone()[0] == 2
+
 # Cloudflare-issued devices must be distinguishable from imported V11 devices.
 db.execute(
     "INSERT INTO devices (token_hash, matric, email, user_agent, created_at, last_seen_at) "
