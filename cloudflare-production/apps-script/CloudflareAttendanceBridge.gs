@@ -4,6 +4,8 @@
  * Append this file to the existing V11 Apps Script Code.gs project.
  * Then add the dispatch case shown below to externalStudentApiDispatchV10_:
  *
+ *   case 'cloudflareSendOtpV1':
+ *     return cloudflareSendOtpV1_(args[0] || '', args[1] || '', args[2] || '', args[3] || '');
  *   case 'cloudflareAttendanceBridgeV1':
  *     return cloudflareAttendanceBridgeV1_(args[0] || {}, args[1] || '');
  *
@@ -29,7 +31,7 @@ function cloudflareSendOtpV1_(emailInput, nameInput, otpInput, suppliedSecret) {
   var email = String(emailInput || '').trim().toLowerCase();
   var name = String(nameInput || 'pelajar').trim();
   var otp = String(otpInput || '').trim().toUpperCase();
-  if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email) || !/^[A-F0-9]{8}$/.test(otp)) {
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || !/^[A-F0-9]{8}$/.test(otp)) {
     throw new Error('Maklumat e-mel atau OTP tidak sah.');
   }
   if (MailApp.getRemainingDailyQuota() < 1) {
@@ -50,7 +52,7 @@ function cloudflareSendOtpV1_(emailInput, nameInput, otpInput, suppliedSecret) {
       'Jika anda tidak meminta kod ini, abaikan e-mel ini.',
       '',
       'SMART ATTENDANCE KMS'
-    ].join('\\n')
+    ].join('\n')
   });
   return { ok: true, message: 'Kod pengesahan telah dihantar.' };
 }
