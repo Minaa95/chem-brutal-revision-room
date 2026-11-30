@@ -929,7 +929,7 @@ async function rosterSync(request, env, db, requestId) {
     const matric = String(s.matric || "").trim().toUpperCase();
     if (!MATRIC_RE.test(matric)) continue;
     const email = String(s.email || "").trim().toLowerCase();
-    if (email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email)) continue;
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) continue;
     statements.push(db.prepare(
       "INSERT INTO students (matric, full_name, email, active, updated_at) VALUES (?, ?, ?, ?, ?) " +
       "ON CONFLICT(matric) DO UPDATE SET full_name = excluded.full_name, " +
@@ -1012,7 +1012,7 @@ async function rosterSync(request, env, db, requestId) {
     const matric = String(d.matric || "").trim().toUpperCase();
     const email = String(d.email || "").trim().toLowerCase();
     if (d.active !== true || !/^[A-Za-z0-9+/]{43}=$/.test(tokenHash) ||
-        !MATRIC_RE.test(matric) || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email)) continue;
+        !MATRIC_RE.test(matric) || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) continue;
     const createdAt = Number.isFinite(Date.parse(d.createdAt)) ? new Date(d.createdAt).toISOString() : now;
     const lastSeenAt = Number.isFinite(Date.parse(d.lastSeenAt)) ? new Date(d.lastSeenAt).toISOString() : createdAt;
     statements.push(db.prepare(
