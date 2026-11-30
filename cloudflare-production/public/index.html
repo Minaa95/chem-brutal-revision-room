@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="ms">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#12334a">
+  <meta name="robots" content="noindex, nofollow">
+  <title>SMART ATTENDANCE KMS</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">KMS</div>
+    <div class="brand-copy">
+      <div class="eyebrow">KOLEJ MATRIKULASI SELANGOR</div>
+      <h1>SMART ATTENDANCE</h1>
+      <p>Kehadiran mudah, rekod tersusun.</p>
+    </div>
+    <span class="live-pill">LIVE SYSTEM</span>
+  </header>
+
+  <main class="shell">
+    <section class="system-strip">
+      <span id="systemDot" class="dot"></span>
+      <span id="systemStatus">Menyambung ke sistem...</span>
+      <span class="strip-spacer"></span>
+      <span id="latency">—</span>
+    </section>
+
+    <section id="registerCard" class="panel">
+      <div class="panel-head">
+        <div>
+          <div class="eyebrow">AKSES PELAJAR</div>
+          <h2>Daftar peranti</h2>
+          <p class="muted">Daftar sekali menggunakan nombor matrik dan e-mel anda. Peranti yang telah disahkan akan diingati.</p>
+        </div>
+        <div class="step">01</div>
+      </div>
+      <form id="requestOtpForm">
+        <label for="matric">Nombor matrik</label>
+        <input id="matric" class="field" name="matric" autocomplete="username" placeholder="Contoh: MSxxxxxxxx" required>
+        <label for="email">Alamat e-mel</label>
+        <input id="email" class="field" name="email" type="email" autocomplete="email" placeholder="E-mel aktif anda" required>
+        <button id="requestOtpButton" class="btn primary" type="submit">Hantar kod pengesahan</button>
+      </form>
+
+      <div id="otpPanel" class="otp-panel" hidden>
+        <div class="notice">Kod pengesahan akan dihantar ke e-mel yang dimasukkan. Kod sah selama 10 minit.</div>
+        <label for="otp">Kod pengesahan (8 aksara)</label>
+        <input id="otp" class="field otp-field" inputmode="text" autocomplete="one-time-code" maxlength="8" placeholder="XXXXXXXX">
+        <button id="verifyOtpButton" class="btn primary" type="button">Sahkan dan teruskan</button>
+      </div>
+      <p id="authMessage" class="message" role="status" aria-live="polite"></p>
+    </section>
+
+    <section id="studentPanel" class="panel" hidden>
+      <div class="panel-head">
+        <div>
+          <div class="eyebrow">DASHBOARD PELAJAR</div>
+          <h2 id="studentName">Pelajar</h2>
+          <p id="studentMeta" class="muted"></p>
+        </div>
+        <button id="signOutButton" class="btn light small" type="button">Log keluar</button>
+      </div>
+      <div id="classTags" class="tags"></div>
+      <div class="session-head">
+        <div>
+          <h3>Sesi kehadiran</h3>
+          <p class="muted">Pastikan GPS diaktifkan dan benarkan akses lokasi.</p>
+        </div>
+        <button id="refreshButton" class="btn light small" type="button">Muat semula</button>
+      </div>
+      <div id="sessions" class="sessions">
+        <div class="empty">Memuatkan sesi...</div>
+      </div>
+    </section>
+
+    <section id="receiptPanel" class="panel receipt" hidden>
+      <div class="receipt-mark">✓</div>
+      <div class="eyebrow">STATUS KEHADIRAN</div>
+      <h2 id="receiptTitle">Kehadiran direkodkan</h2>
+      <p id="receiptText" class="muted"></p>
+      <div id="receiptInfo" class="receipt-info"></div>
+      <div class="sync-status">
+        <strong>Status BKP</strong>
+        <span id="bkpStatus">Menunggu penyegerakan.</span>
+      </div>
+      <button id="backButton" class="btn primary" type="button">Kembali ke sesi</button>
+    </section>
+
+    <footer>
+      <span>SMART ATTENDANCE KMS</span>
+      <span>Cloudflare production build · 1.0</span>
+    </footer>
+  </main>
+</body>
+</html>
