@@ -6,7 +6,7 @@ function randomId() {
   return crypto.randomUUID().replace(/-/g, "");
 }
 
-async function callAppsScriptBridge(env, payload) {
+async function callAppsScriptBridge(env, payload, functionName) {
   const gasUrl = String(env.GAS_WEBAPP_URL || "").trim();
   const secret = String(env.GAS_BRIDGE_SECRET || "");
   if (!gasUrl || secret.length < 24) throw new Error("GAS_BRIDGE_NOT_CONFIGURED");
@@ -18,7 +18,7 @@ async function callAppsScriptBridge(env, payload) {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       requestId,
-      functionName: "cloudflareAttendanceBridgeV1",
+      functionName: functionName || "cloudflareAttendanceBridgeV1",
       args: [payload, secret]
     }),
     redirect: "follow"
@@ -74,16 +74,25 @@ async function processJob(env, job) {
   const attempt = Number(current.attempts || 1);
 
   try {
+    const payload = JSON.parse(current.payload_json || "{}");
+    const finished = new Date().toISOString();
+
+    if (current.event_type === "SESSION_OPEN" || current.event_type === "SESSION_CLOSE") {
+      const sessionResult = await callAppsScriptBridge(env, payload, "cloudflareSessionBridgeV1");
+      if (sessionResult && sessionResult.ok === true) {
+        await updateJob(db, current, lease, "SYNCED", finished, sessionResult.message || null, finished);
+        return "SYNCED";
+      }
+      throw new Error("APPS_SCRIPT_SESSION_BRIDGE_FAILED");
+    }
+
     if (current.event_type !== "BKP_MARK_PRESENT") {
       await updateJob(db, current, lease, "REVIEW", now, "Unsupported outbox event type.", null);
       return "REVIEW";
     }
 
-    const payload = JSON.parse(current.payload_json || "{}");
     const result = await callAppsScriptBridge(env, payload);
     const bkpStatus = String(result.bkpStatus || "PENDING_AUTO_SYNC").toUpperCase();
-    const finished = new Date().toISOString();
-
     if (bkpStatus === "SYNCED_AUTO" || bkpStatus === "ALREADY_MATCHED") {
       await updateJob(db, current, lease, "SYNCED", finished, result.message || null, finished);
       await db.prepare(
