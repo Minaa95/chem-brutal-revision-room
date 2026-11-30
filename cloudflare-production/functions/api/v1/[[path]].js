@@ -46,6 +46,14 @@ async function digest(value) {
   return Array.from(new Uint8Array(hash)).map(v => v.toString(16).padStart(2, "0")).join("");
 }
 
+async function digestBase64(value) {
+  const bytes = new TextEncoder().encode(value);
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  let binary = "";
+  for (const byte of hash) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
 function randomHex(bytes) {
   const data = new Uint8Array(bytes);
   crypto.getRandomValues(data);
@@ -286,6 +294,8 @@ async function verifyOtp(request, env, db, requestId) {
       "UPDATE students SET email = ?, claimed_at = COALESCE(claimed_at, ?), updated_at = ? " +
       "WHERE matric = ? AND active = 1 AND (email IS NULL OR email = '' OR email = ? COLLATE NOCASE)"
     ).bind(email, verifiedAt, verifiedAt, matric, email),
+    db.prepare("UPDATE devices SET revoked_at = ? WHERE matric = ? AND revoked_at IS NULL")
+      .bind(verifiedAt, matric),
     db.prepare(
       "INSERT INTO devices (token_hash, matric, email, user_agent, created_at, last_seen_at) " +
       "SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (" +
@@ -293,7 +303,7 @@ async function verifyOtp(request, env, db, requestId) {
     ).bind(tokenHash, matric, email, userAgent, verifiedAt, verifiedAt, challenge.id, verifiedAt)
   ]);
   const challengeUsed = Number(results[0] && results[0].meta && results[0].meta.changes || 0);
-  const deviceCreated = Number(results[2] && results[2].meta && results[2].meta.changes || 0);
+  const deviceCreated = Number(results[3] && results[3].meta && results[3].meta.changes || 0);
   if (challengeUsed !== 1 || deviceCreated !== 1) {
     return fail("Kod ini telah digunakan atau tidak lagi sah. Minta kod baharu.", 409, requestId, "OTP_ALREADY_USED");
   }
@@ -322,15 +332,16 @@ async function requireDevice(request, env, db) {
   const token = header.slice(7).trim();
   if (token.length < 40 || token.length > 160) return null;
   const tokenHash = await digest(token + "|" + requiredSecret(env, "TOKEN_PEPPER"));
+  const legacyTokenHash = await digestBase64(token);
   const device = await db.prepare(
     "SELECT d.token_hash, d.matric, d.email, s.full_name " +
     "FROM devices d JOIN students s ON s.matric = d.matric " +
-    "WHERE d.token_hash = ? AND d.revoked_at IS NULL AND s.active = 1 " +
+    "WHERE (d.token_hash = ? OR d.token_hash = ?) AND d.revoked_at IS NULL AND s.active = 1 " +
     "AND s.email = d.email COLLATE NOCASE"
-  ).bind(tokenHash).first();
+  ).bind(tokenHash, legacyTokenHash).first();
   if (device) {
     await db.prepare("UPDATE devices SET last_seen_at = ? WHERE token_hash = ?")
-      .bind(new Date().toISOString(), tokenHash).run();
+      .bind(new Date().toISOString(), device.token_hash).run();
   }
   return device || null;
 }
