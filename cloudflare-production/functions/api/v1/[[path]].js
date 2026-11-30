@@ -88,41 +88,45 @@ function maskedEmail(email) {
   return parts[0].slice(0, 1) + "***@" + parts[1];
 }
 
-async function sendOtpEmail(env, email, name, otp) {
-  const apiKey = requiredSecret(env, "RESEND_API_KEY");
-  const from = String(env.OTP_FROM || "").trim();
-  if (!from) throw new Error("OTP_SENDER_NOT_CONFIGURED");
-  const body = [
-    "Salam " + (name || "pelajar") + ",",
-    "",
-    "Kod pengesahan SMART ATTENDANCE KMS anda ialah:",
-    "",
-    otp,
-    "",
-    "Kod ini sah selama 10 minit dan hanya boleh digunakan sekali.",
-    "Jika anda tidak meminta kod ini, abaikan e-mel ini.",
-    "",
-    "SMART ATTENDANCE KMS"
-  ].join("\n");
-  const response = await fetch("https://api.resend.com/emails", {
+async function callGasDispatch(env, functionName, args) {
+  const gasUrl = String(env.GAS_WEBAPP_URL || "").trim();
+  const secret = requiredSecret(env, "GAS_BRIDGE_SECRET");
+  if (!gasUrl) throw new Error("GAS_BRIDGE_NOT_CONFIGURED");
+  const requestId = crypto.randomUUID().replace(/-/g, "");
+  const callback = "sakmsOtpCb" + requestId.slice(0, 10);
+  const post = await fetch(gasUrl, {
     method: "POST",
-    headers: {
-      "authorization": "Bearer " + apiKey,
-      "content-type": "application/json"
-    },
-    body: JSON.stringify({
-      from: from,
-      to: [email],
-      subject: "Kod pengesahan SMART ATTENDANCE KMS",
-      text: body
-    })
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ requestId, functionName, args: [...args, secret] }),
+    redirect: "follow"
   });
-  if (!response.ok) {
-    const detail = await response.text().catch(() => "");
-    throw new Error("OTP_DELIVERY_FAILED:" + response.status + ":" + detail.slice(0, 180));
+  if (!post.ok) throw new Error("APPS_SCRIPT_POST_HTTP_" + post.status);
+  for (let attempt = 0; attempt < 12; attempt++) {
+    if (attempt) await new Promise(resolve => setTimeout(resolve, 400));
+    const statusUrl = new URL(gasUrl);
+    statusUrl.searchParams.set("api", "status");
+    statusUrl.searchParams.set("requestId", requestId);
+    statusUrl.searchParams.set("prefix", callback);
+    const response = await fetch(statusUrl.toString(), { redirect: "follow" });
+    if (!response.ok) continue;
+    const raw = await response.text();
+    const prefix = callback + "(";
+    const pos = raw.indexOf(prefix);
+    const close = raw.lastIndexOf(");");
+    if (pos < 0 || close <= pos) continue;
+    let status;
+    try { status = JSON.parse(raw.slice(pos + prefix.length, close)); } catch (_) { continue; }
+    if (!status || status.ready !== true) continue;
+    if (status.ok !== true) throw new Error(String(status.error || "APPS_SCRIPT_BRIDGE_FAILED"));
+    return status.result || {};
   }
+  throw new Error("APPS_SCRIPT_BRIDGE_TIMEOUT");
 }
 
+async function sendOtpEmail(env, email, name, otp) {
+  const result = await callGasDispatch(env, "cloudflareSendOtpV1", [email, name || "pelajar", otp]);
+  if (!result || result.ok !== true) throw new Error("OTP_DELIVERY_FAILED");
+}
 async function requestOtp(request, env, db, requestId) {
   const body = await readJson(request);
   const matric = String(body.matric || "").trim().toUpperCase();
@@ -928,7 +932,7 @@ export async function onRequest(context) {
         ok: Number(row && row.ok) === 1,
         app: "SMART ATTENDANCE KMS",
         environment: "production",
-        otpDeliveryConfigured: !!(env.RESEND_API_KEY && env.OTP_FROM),
+        otpDeliveryConfigured: !!(env.GAS_WEBAPP_URL && env.GAS_BRIDGE_SECRET),
         geofenceConfigured: [env.LECTURE_LAT, env.LECTURE_LNG, env.LAB_LAT, env.LAB_LNG].every(v => v !== undefined && v !== "")
       }, 200, requestId);
     }
