@@ -465,6 +465,9 @@ async function manualRequest(request, env, db, requestId) {
     "SELECT 1 AS ok FROM enrolments WHERE matric = ? AND class_code = ? AND session_type = ? AND active = 1"
   ).bind(device.matric, session.class_code, session.session_type).first();
   if (!enrolled) return fail("Anda tidak berdaftar untuk kelas ini.", 403, requestId, "NOT_ENROLLED");
+  const existing = await db.prepare("SELECT id, status, checked_in_at FROM attendance WHERE session_id = ? AND matric = ?")
+    .bind(session.id, device.matric).first();
+  if (existing) return json({ ok: true, status: "ALREADY_RECORDED", attendance: existing, message: "Kehadiran anda telah direkodkan sebelum ini." }, 200, requestId);
   return await createManualReview(
     db, device, session,
     { status: "NOT_PROVIDED", accuracy: null, distance: null },
