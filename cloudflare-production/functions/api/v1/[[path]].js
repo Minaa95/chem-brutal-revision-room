@@ -65,6 +65,28 @@ function malaysiaWeekday(date) {
     .format(date).toUpperCase();
 }
 
+async function getAppConfig(db) {
+  const rows = await db.prepare("SELECT config_key, config_value FROM app_config").all();
+  const out = {};
+  for (const row of rows.results || []) out[String(row.config_key)] = String(row.config_value || "");
+  return out;
+}
+
+function isTeachingDateAllowed(dateKey, config) {
+  config = config || {};
+  if (config.SEMESTER_START && dateKey < config.SEMESTER_START) return false;
+  if (config.SEMESTER_END && dateKey > config.SEMESTER_END) return false;
+  if (config.TIMETABLE_VALID_FROM && dateKey < config.TIMETABLE_VALID_FROM) return false;
+  if (config.TIMETABLE_VALID_UNTIL && dateKey > config.TIMETABLE_VALID_UNTIL) return false;
+  const excludedRanges = String(config.EXCLUDED_DATE_RANGES || "").split(";").map(x => x.trim()).filter(Boolean);
+  for (const range of excludedRanges) {
+    const parts = range.split("..");
+    if (parts.length === 2 && dateKey >= parts[0].trim() && dateKey <= parts[1].trim()) return false;
+  }
+  const holidays = String(config.PUBLIC_HOLIDAY_DATES || "").split(/[;,]/).map(x => x.trim()).filter(Boolean);
+  return !holidays.includes(dateKey);
+}
+
 function localDateTimeIso(dateKey, timeText) {
   return new Date(dateKey + "T" + timeText + ":00+08:00").toISOString();
 }
@@ -334,6 +356,8 @@ async function getSessions(request, env, db, requestId) {
   const nowIso = now.toISOString();
   const dateKey = malaysiaDate(now);
   const weekday = malaysiaWeekday(now);
+  const appConfig = await getAppConfig(db);
+  const teachingDateAllowed = isTeachingDateAllowed(dateKey, appConfig);
   const enrolments = await db.prepare(
     "SELECT class_code, session_type FROM enrolments WHERE matric = ? AND active = 1"
   ).bind(device.matric).all();
@@ -345,6 +369,7 @@ async function getSessions(request, env, db, requestId) {
 
   const sessions = [];
   for (const rule of rules.results || []) {
+    if (!teachingDateAllowed) break;
     if (!keys.has(rule.class_code + "|" + rule.session_type)) continue;
     const startsAt = localDateTimeIso(dateKey, rule.start_time);
     const endsAt = localDateTimeIso(dateKey, rule.end_time);
@@ -397,6 +422,8 @@ async function resolveSession(sessionId, db) {
   const rule = await db.prepare("SELECT * FROM session_rules WHERE rule_id = ? AND class_code = ? AND active = 1")
     .bind(ruleId, classCode).first();
   if (!rule) return null;
+  const appConfig = await getAppConfig(db);
+  if (!isTeachingDateAllowed(dateKey, appConfig)) return null;
   const date = new Date(dateKey + "T12:00:00+08:00");
   if (malaysiaWeekday(date) !== rule.weekday) return null;
   if (rule.valid_from && dateKey < rule.valid_from) return null;
@@ -512,11 +539,12 @@ async function checkIn(request, env, db, requestId) {
   const validGps = Number.isFinite(lat) && Number.isFinite(lng) && Number.isFinite(accuracy) &&
     lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180 && accuracy >= 0;
 
-  const maxAccuracy = Number(env.MAX_ACCURACY_M || 100);
-  const radius = Number(env.GEOFENCE_RADIUS_M || 150);
+  const appConfig = await getAppConfig(db);
+  const maxAccuracy = Number(appConfig.GPS_ACCURACY_MAX_M || env.MAX_ACCURACY_M || 100);
+  const radius = Number(appConfig.GEOFENCE_RADIUS_M || env.GEOFENCE_RADIUS_M || 150);
   const zones = [
-    { name: "LECTURE_TUTORIAL", lat: Number(env.LECTURE_LAT), lng: Number(env.LECTURE_LNG) },
-    { name: "LAB", lat: Number(env.LAB_LAT), lng: Number(env.LAB_LNG) }
+    { name: "LECTURE_TUTORIAL", lat: Number(appConfig.LECTURE_LAT || env.LECTURE_LAT), lng: Number(appConfig.LECTURE_LNG || env.LECTURE_LNG) },
+    { name: "LAB", lat: Number(appConfig.LAB_LAT || env.LAB_LAT), lng: Number(appConfig.LAB_LNG || env.LAB_LNG) }
   ].filter(z => Number.isFinite(z.lat) && Number.isFinite(z.lng));
 
   let nearest = null;
@@ -873,6 +901,7 @@ async function rosterSync(request, env, db, requestId) {
   const enrolments = Array.isArray(body.enrolments) ? body.enrolments : [];
   const rules = Array.isArray(body.sessionRules) ? body.sessionRules : [];
   const mappings = Array.isArray(body.bkpMappings) ? body.bkpMappings : [];
+  const appConfigInput = body.appConfig && typeof body.appConfig === "object" ? body.appConfig : {};
   if (students.length > 2000 || enrolments.length > 6000 || rules.length > 300 || mappings.length > 100) {
     return fail("Saiz data roster melebihi had import.", 413, requestId, "ROSTER_TOO_LARGE");
   }
@@ -939,6 +968,19 @@ async function rosterSync(request, env, db, requestId) {
     ));
   }
 
+  const allowedConfigKeys = [
+    "TIMEZONE","SEMESTER_START","SEMESTER_END","GPS_ACCURACY_MAX_M","GEOFENCE_RADIUS_M",
+    "LECTURE_LAT","LECTURE_LNG","LAB_LAT","LAB_LNG","EXCLUDED_DATE_RANGES",
+    "PUBLIC_HOLIDAY_DATES","TIMETABLE_VALID_FROM","TIMETABLE_VALID_UNTIL"
+  ];
+  for (const key of allowedConfigKeys) {
+    if (appConfigInput[key] === undefined || appConfigInput[key] === null) continue;
+    statements.push(db.prepare(
+      "INSERT INTO app_config (config_key, config_value, updated_at) VALUES (?, ?, ?) " +
+      "ON CONFLICT(config_key) DO UPDATE SET config_value = excluded.config_value, updated_at = excluded.updated_at"
+    ).bind(key, String(appConfigInput[key]), now));
+  }
+
   let written = 0;
   for (let i = 0; i < statements.length; i += 75) {
     const result = await db.batch(statements.slice(i, i + 75));
@@ -968,12 +1010,18 @@ export async function onRequest(context) {
 
     if (method === "GET" && path === "/health") {
       const row = await db.prepare("SELECT 1 AS ok").first();
+      const appConfig = await getAppConfig(db);
       return json({
         ok: Number(row && row.ok) === 1,
         app: "SMART ATTENDANCE KMS",
         environment: "production",
         otpDeliveryConfigured: !!(env.GAS_WEBAPP_URL && env.GAS_BRIDGE_SECRET),
-        geofenceConfigured: [env.LECTURE_LAT, env.LECTURE_LNG, env.LAB_LAT, env.LAB_LNG].every(v => v !== undefined && v !== "")
+        geofenceConfigured: [
+          appConfig.LECTURE_LAT || env.LECTURE_LAT,
+          appConfig.LECTURE_LNG || env.LECTURE_LNG,
+          appConfig.LAB_LAT || env.LAB_LAT,
+          appConfig.LAB_LNG || env.LAB_LNG
+        ].every(v => v !== undefined && v !== "")
       }, 200, requestId);
     }
 
