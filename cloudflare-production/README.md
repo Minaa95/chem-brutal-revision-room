@@ -47,16 +47,14 @@ npx wrangler d1 migrations apply sakms-attendance-production --remote --config w
 
 The migration creates tables only. It contains no student rows or real KMS identifiers.
 
-## 2. Deploy the Pages application
+## 2. Create the production Pages project
 
-Create a new Cloudflare Pages project connected to this repository:
+Create a NEW Cloudflare Pages project using **Direct Upload**:
 
 - Project name: `sakms-attendance-production`
-- Production branch: `cloudflare-attendance-v1-dev` for the controlled build/test stage
-- Root directory: `cloudflare-production`
-- Framework preset: None
-- Build command: leave blank
-- Build output directory: `public`
+- Do not reuse or change the existing `sakms-attendance-lab` proof-of-concept project.
+- Do not connect this project to GitHub; the manual GitHub Actions workflow below performs the upload.
+- The deployment workflow uploads `cloudflare-production/public`.
 - D1 binding name: `DB`
 - D1 database: `sakms-attendance-production`
 
