@@ -154,9 +154,8 @@ async function requestOtp(request, env, db, requestId) {
   const cutoff = new Date(now.getTime() - 15 * 60000).toISOString();
   const recent = await db.prepare(
     "SELECT COUNT(*) AS total, MAX(created_at) AS latest FROM otp_challenges " +
-    "WHERE matric = ? AND email = ? COLLATE NOCASE AND created_at >= ? " +
-    "AND status IN ('SENDING','PENDING')"
-  ).bind(matric, email, cutoff).first();
+    "WHERE matric = ? AND created_at >= ?"
+  ).bind(matric, cutoff).first();
   if (Number(recent && recent.total || 0) >= 3) {
     return fail("Had permintaan kod dicapai. Sila cuba semula selepas 15 minit.", 429, requestId, "OTP_RATE_LIMITED");
   }
