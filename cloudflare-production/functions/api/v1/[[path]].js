@@ -654,6 +654,17 @@ async function requireAdmin(request, env) {
   return email;
 }
 
+async function adminReplacementDates(env, request, requestId) {
+  const url = new URL(request.url);
+  const classCode = String(url.searchParams.get("classCode") || "").trim().toUpperCase();
+  const type = String(url.searchParams.get("type") || "").trim().toUpperCase();
+  if (!classCode || !["LECTURE","TUTORIAL","PRACTICAL"].includes(type)) {
+    return fail("Pilih kelas dan jenis sesi yang sah.", 400, requestId, "INVALID_CLASS");
+  }
+  const result = await callGasDispatch(env, "cloudflareGetReplacementDatesV1", [classCode, type]);
+  return json({ ok: true, options: result }, 200, requestId);
+}
+
 async function adminClasses(db, requestId) {
   const rows = await db.prepare(
     "SELECT class_code AS classCode, session_type AS sessionType, COUNT(*) AS students " +
@@ -983,6 +994,7 @@ export async function onRequest(context) {
       }
       if (method === "GET" && path === "/admin/overview") return await adminOverview(db, requestId, adminEmail);
       if (method === "GET" && path === "/admin/classes") return await adminClasses(db, requestId);
+      if (method === "GET" && path === "/admin/replacement-dates") return await adminReplacementDates(env, request, requestId);
       if (method === "GET" && path === "/admin/manual-review/pending") return await adminPendingReviews(db, requestId);
       if (method === "GET" && path === "/admin/sessions/open") return await adminOpenSessions(db, requestId);
       if (method === "GET" && path === "/admin/roster") return await adminRoster(db, request, requestId);
