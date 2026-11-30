@@ -413,13 +413,13 @@ async function resolveSession(sessionId, db) {
 async function ensureSessionRow(db, session, createdBy) {
   await db.prepare(
     "INSERT OR IGNORE INTO sessions " +
-    "(id, rule_id, class_code, session_type, session_date, starts_at, ends_at, open_from, close_at, status, is_manual, replacement_dates_json, notes, created_by, created_at) " +
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?)"
+    "(id, rule_id, class_code, session_type, session_date, starts_at, ends_at, open_from, close_at, status, is_manual, replacement_dates_json, notes, created_by, created_at, bkp_target_rule) " +
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?)"
   ).bind(
     session.id, session.rule_id || null, session.class_code, session.session_type,
     session.session_date, session.starts_at, session.ends_at, session.open_from,
     session.close_at, Number(session.is_manual || 0), session.replacement_dates_json || "[]",
-    session.notes || "", createdBy || "SYSTEM", new Date().toISOString()
+    session.notes || "", createdBy || "SYSTEM", new Date().toISOString(), session.bkp_target_rule || "SAME_DATE"
   ).run();
 }
 
