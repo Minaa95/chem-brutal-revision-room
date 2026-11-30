@@ -112,6 +112,9 @@ case 'cloudflareSendOtpV1':
 
 case 'cloudflareAttendanceBridgeV1':
   return cloudflareAttendanceBridgeV1_(args[0] || {}, args[1] || '');
+
+case 'cloudflareSessionBridgeV1':
+  return cloudflareSessionBridgeV1_(args[0] || {}, args[1] || '');
 ```
 
 4. In Apps Script Project Settings → Script Properties, set:
@@ -175,6 +178,4 @@ Lecturer (Cloudflare Access required):
 Roster import (shared-secret protected):
 - `POST /api/v1/admin/roster-sync`
 
-## Known next integration item
-
-The Apps Script bridge currently mirrors approved attendance into V11 and reuses its existing BKP resolver. The next integration pass should also mirror a newly opened Cloudflare manual session into the V11 `SESSIONS` tab immediately, so the existing absence-finalisation workflow can see manual sessions even before the first student checks in.
+Manual Cloudflare sessions are also mirrored into the V11 `SESSIONS` tab with `RULE_ID=MANUAL`, `STATUS=MANUAL_OPEN` and `REPLACEMENT_FOR_DATES`. Closing a session mirrors `CLOSED_MANUAL`, preserving the existing absence-finalisation workflow.
