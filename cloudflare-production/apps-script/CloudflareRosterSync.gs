@@ -2,9 +2,10 @@
  * SMART ATTENDANCE KMS — Cloudflare roster and timetable sync (V1)
  *
  * Paste this file into the EXISTING Apps Script project containing V11.
- * It reads the current control database and sends roster/schedule metadata to
- * the separate Cloudflare production D1 database. It does not send student email
- * addresses, device tokens, attendance history, or absence documents.
+ * It reads the private control database and sends roster/schedule metadata,
+ * official student email bindings and active legacy DEVICE HASHES to the
+ * separate private Cloudflare production D1 database over authenticated HTTPS.
+ * It never sends raw device tokens, OTP hashes, attendance history or absence documents.
  *
  * Required Script Properties:
  *   CLOUDFLARE_PRODUCTION_API_URL = https://YOUR-PRODUCTION-PAGES-DOMAIN
@@ -78,9 +79,42 @@ function cloudflareRosterSyncV1() {
     return {
       matric: String(r[mh.MATRIC_NO] || '').trim().toUpperCase(),
       fullName: String(r[mh.OFFICIAL_NAME] || '').trim(),
+      email: String(r[mh.GOOGLE_EMAIL] || '').trim().toLowerCase(),
       active: active(r[mh.ACTIVE])
     };
   }).filter(function(s) { return /^M[SK]\d{6,}$/.test(s.matric) && s.fullName; });
+
+
+  // Import only active, V11-verified device HASHES. Raw bearer tokens and OTPs
+  // are never read or sent. A device must still match its active student's
+  // current official email, exactly as V11 validates it.
+  var studentByMatric = {};
+  students.forEach(function(s) { studentByMatric[s.matric] = s; });
+  var deviceRows = tabRows('STUDENT_DEVICES');
+  var dh = headers(deviceRows[0]);
+  function isoDate(value) {
+    if (value instanceof Date && !isNaN(value.getTime())) return value.toISOString();
+    var parsed = new Date(value);
+    return !isNaN(parsed.getTime()) ? parsed.toISOString() : new Date().toISOString();
+  }
+  var devices = deviceRows.slice(1).map(function(r) {
+    var matric = String(r[dh.MATRIC_NO] || '').trim().toUpperCase();
+    var email = String(r[dh.EMAIL] || '').trim().toLowerCase();
+    var student = studentByMatric[matric];
+    return {
+      tokenHash: String(r[dh.TOKEN_HASH] || '').trim(),
+      matric: matric,
+      email: email,
+      userAgent: String(r[dh.USER_AGENT] || '').slice(0, 250),
+      createdAt: isoDate(r[dh.CREATED_AT]),
+      lastSeenAt: isoDate(r[dh.LAST_USED_AT]),
+      active: active(r[dh.ACTIVE]) && !!student && student.active &&
+        !!student.email && student.email === email
+    };
+  }).filter(function(d) {
+    return d.active && /^[A-Za-z0-9+/]{43}=$/.test(d.tokenHash) &&
+      /^M[SK]\\d{6,}$/.test(d.matric) && d.email;
+  });
 
   var enrolRows = tabRows('STUDENT_ENROLMENTS');
   var eh = headers(enrolRows[0]);
@@ -135,7 +169,8 @@ function cloudflareRosterSyncV1() {
     enrolments: enrolments,
     sessionRules: sessionRules,
     bkpMappings: bkpMappings,
-    appConfig: appConfig
+    appConfig: appConfig,
+    devices: devices
   };
 
   var response = UrlFetchApp.fetch(baseUrl + '/api/v1/admin/roster-sync', {
@@ -159,6 +194,7 @@ function cloudflareRosterSyncV1() {
     enrolments: enrolments.length,
     sessionRules: sessionRules.length,
     bkpMappings: bkpMappings.length,
+    activeLegacyDevices: devices.length,
     cloudflareWrites: result.writes,
     syncedAt: result.syncedAt
   };
