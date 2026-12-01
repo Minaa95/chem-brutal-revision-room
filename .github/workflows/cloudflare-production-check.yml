@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
       - name: Check Pages API and Worker JavaScript
         run: |
           node --check --input-type=module < "cloudflare-production/functions/api/v1/[[path]].js"
@@ -31,5 +31,6 @@ jobs:
         run: |
           node --check < "cloudflare-production/apps-script/CloudflareRosterSync.gs"
           node --check < "cloudflare-production/apps-script/CloudflareAttendanceBridge.gs"
-      - name: Validate D1 schema and V11 multi-device compatibility
-        run: python "cloudflare-production/tests/schema_smoke.py"
+      - name: Run synthetic workflow and schema tests
+        working-directory: cloudflare-production
+        run: npm test

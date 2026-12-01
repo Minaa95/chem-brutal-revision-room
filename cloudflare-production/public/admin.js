@@ -196,3 +196,65 @@ $("openSessionButton").addEventListener("click",openManualSession);
 $("classSelect").addEventListener("change",()=>{updateTypesForClass();loadReplacementDates();});
 $("typeSelect").addEventListener("change",loadReplacementDates);
 refreshAll();
+
+let reportOffset = 0;
+async function loadReport(offset = 0) {
+  const report = $("reportType").value;
+  const date = $("reportDate").value;
+  const params = new URLSearchParams({ report, date, offset });
+  const table = $("reportTable");
+  try {
+    const { records } = await api("/admin/report?" + params);
+    if (report !== $("reportType").value || date !== $("reportDate").value) return;
+    table.replaceChildren();
+    if (records.length) {
+      const keys = Object.keys(records[0]);
+      const header = table.createTHead().insertRow();
+      for (const key of keys) {
+        const cell = document.createElement("th");
+        cell.scope = "col";
+        cell.textContent = key.replaceAll("_", " ");
+        header.append(cell);
+      }
+      const body = table.createTBody();
+      for (const record of records) {
+        const row = body.insertRow();
+        for (const key of keys) row.insertCell().textContent = record[key] ?? "—";
+      }
+    }
+    reportOffset = offset;
+    $("reportPrev").disabled = offset === 0;
+    $("reportNext").disabled = records.length < 100;
+    $("reportMessage").textContent = records.length ? (offset + 1) + "–" + (offset + records.length) : "Tiada rekod.";
+  } catch (error) {
+    $("reportMessage").textContent = error.message;
+  }
+}
+
+$("reportLoad").addEventListener("click", () => loadReport());
+$("reportType").addEventListener("change", () => loadReport());
+$("reportDate").addEventListener("change", () => loadReport());
+$("reportPrev").addEventListener("click", () => loadReport(Math.max(0, reportOffset - 100)));
+$("reportNext").addEventListener("click", () => loadReport(reportOffset + 100));
+$("refreshAdmin").addEventListener("click", () => loadReport());
+$("overrideForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  const button = event.submitter;
+  button.disabled = true;
+  try {
+    const result = await api("/admin/attendance/mark-present", {
+      method: "POST",
+      body: { sessionId: $("overrideSession").value, matric: $("overrideMatric").value, note: $("overrideNote").value }
+    });
+    $("overrideMessage").textContent = result.status === "RECORDED" ? "Kehadiran direkodkan." : "Kehadiran sudah direkodkan.";
+    await Promise.all([loadReport(), refreshAll()]);
+  } catch (error) {
+    $("overrideMessage").textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+loadReport();
+setInterval(() => {
+  if (!document.hidden && $("reportType").value === "alerts" && reportOffset === 0) loadReport();
+}, 60000);

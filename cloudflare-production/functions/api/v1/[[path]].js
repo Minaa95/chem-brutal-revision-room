@@ -1,4 +1,5 @@
-const TZ = "Asia/Kuala_Lumpur";
+import { malaysiaDate, malaysiaWeekday, getAppConfig, isTeachingDateAllowed, localDateTimeIso, addMinutes, scheduledSession } from "../../../lib/schedule.js";
+
 const MATRIC_RE = /^M[SK]\d{6,}$/i;
 
 function json(data, status, requestId) {
@@ -19,9 +20,9 @@ function fail(message, status, requestId, code) {
   return json({ ok: false, error: code || "REQUEST_FAILED", message: message }, status, requestId);
 }
 
-async function readJson(request) {
+async function readJson(request, limit = 30000) {
   const raw = await request.text();
-  if (raw.length > 30000) throw new Error("BODY_TOO_LARGE");
+  if (raw.length > limit) throw new Error("BODY_TOO_LARGE");
   return raw ? JSON.parse(raw) : {};
 }
 
@@ -60,49 +61,6 @@ function randomHex(bytes) {
   return Array.from(data).map(v => v.toString(16).padStart(2, "0")).join("");
 }
 
-function malaysiaDate(date) {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit"
-  }).formatToParts(date);
-  const p = Object.fromEntries(parts.map(x => [x.type, x.value]));
-  return p.year + "-" + p.month + "-" + p.day;
-}
-
-function malaysiaWeekday(date) {
-  return new Intl.DateTimeFormat("en-US", { timeZone: TZ, weekday: "long" })
-    .format(date).toUpperCase();
-}
-
-async function getAppConfig(db) {
-  const rows = await db.prepare("SELECT config_key, config_value FROM app_config").all();
-  const out = {};
-  for (const row of rows.results || []) out[String(row.config_key)] = String(row.config_value || "");
-  return out;
-}
-
-function isTeachingDateAllowed(dateKey, config) {
-  config = config || {};
-  if (config.SEMESTER_START && dateKey < config.SEMESTER_START) return false;
-  if (config.SEMESTER_END && dateKey > config.SEMESTER_END) return false;
-  if (config.TIMETABLE_VALID_FROM && dateKey < config.TIMETABLE_VALID_FROM) return false;
-  if (config.TIMETABLE_VALID_UNTIL && dateKey > config.TIMETABLE_VALID_UNTIL) return false;
-  const excludedRanges = String(config.EXCLUDED_DATE_RANGES || "").split(";").map(x => x.trim()).filter(Boolean);
-  for (const range of excludedRanges) {
-    const parts = range.split("..");
-    if (parts.length === 2 && dateKey >= parts[0].trim() && dateKey <= parts[1].trim()) return false;
-  }
-  const holidays = String(config.PUBLIC_HOLIDAY_DATES || "").split(/[;,]/).map(x => x.trim()).filter(Boolean);
-  return !holidays.includes(dateKey);
-}
-
-function localDateTimeIso(dateKey, timeText) {
-  return new Date(dateKey + "T" + timeText + ":00+08:00").toISOString();
-}
-
-function addMinutes(iso, minutes) {
-  return new Date(Date.parse(iso) + Number(minutes || 0) * 60000).toISOString();
-}
-
 function haversine(lat1, lng1, lat2, lng2) {
   const rad = n => n * Math.PI / 180;
   const dLat = rad(lat2 - lat1);
@@ -124,7 +82,9 @@ async function callGasDispatch(env, functionName, args) {
   if (!gasUrl) throw new Error("GAS_BRIDGE_NOT_CONFIGURED");
   const requestId = crypto.randomUUID().replace(/-/g, "");
   const callback = "sakmsOtpCb" + requestId.slice(0, 10);
+  const signal = AbortSignal.timeout(15000);
   const post = await fetch(gasUrl, {
+    signal,
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ requestId, functionName, args: [...args, secret] }),
@@ -137,7 +97,7 @@ async function callGasDispatch(env, functionName, args) {
     statusUrl.searchParams.set("api", "status");
     statusUrl.searchParams.set("requestId", requestId);
     statusUrl.searchParams.set("prefix", callback);
-    const response = await fetch(statusUrl.toString(), { redirect: "follow" });
+    const response = await fetch(statusUrl.toString(), { redirect: "follow", signal });
     if (!response.ok) continue;
     const raw = await response.text();
     const prefix = callback + "(";
@@ -182,17 +142,6 @@ async function requestOtp(request, env, db, requestId) {
   const now = new Date();
   const nowIso = now.toISOString();
   const cutoff = new Date(now.getTime() - 15 * 60000).toISOString();
-  const recent = await db.prepare(
-    "SELECT COUNT(*) AS total, MAX(created_at) AS latest FROM otp_challenges " +
-    "WHERE matric = ? AND created_at >= ?"
-  ).bind(matric, cutoff).first();
-  if (Number(recent && recent.total || 0) >= 3) {
-    return fail("Had permintaan kod dicapai. Sila cuba semula selepas 15 minit.", 429, requestId, "OTP_RATE_LIMITED");
-  }
-  if (recent && recent.latest && now.getTime() - Date.parse(recent.latest) < 60000) {
-    return fail("Sila tunggu 60 saat sebelum meminta kod baharu.", 429, requestId, "OTP_COOLDOWN");
-  }
-
   const otp = randomHex(4).toUpperCase();
   const salt = randomHex(16);
   const pepper = requiredSecret(env, "OTP_PEPPER");
@@ -202,10 +151,16 @@ async function requestOtp(request, env, db, requestId) {
   const ip = request.headers.get("cf-connecting-ip") || "";
   const ipHash = ip ? await digest(ip + "|" + requiredSecret(env, "RATE_LIMIT_PEPPER")) : null;
 
-  await db.prepare(
+  const cooldown = addMinutes(nowIso, -1);
+  const reserved = await db.prepare(
     "INSERT INTO otp_challenges (id, matric, email, otp_hash, salt, status, attempts, ip_hash, created_at, expires_at) " +
-    "VALUES (?, ?, ?, ?, ?, 'SENDING', 0, ?, ?, ?)"
-  ).bind(challengeId, matric, email, otpHash, salt, ipHash, nowIso, expiresAt).run();
+    "SELECT ?, ?, ?, ?, ?, 'SENDING', 0, ?, ?, ? FROM (SELECT COUNT(*) AS total, MAX(created_at) AS latest FROM otp_challenges " +
+    "WHERE matric = ? AND created_at >= ?) " +
+    "WHERE total < 3 AND COALESCE(latest, '') <= ?"
+  ).bind(challengeId, matric, email, otpHash, salt, ipHash, nowIso, expiresAt, matric, cutoff, cooldown).run();
+  if (!reserved.meta.changes) {
+    return fail("Had permintaan kod dicapai. Tunggu sebelum meminta kod baharu.", 429, requestId, "OTP_RATE_LIMITED");
+  }
 
   try {
     await sendOtpEmail(env, email, student.full_name, otp);
@@ -238,6 +193,7 @@ async function verifyOtp(request, env, db, requestId) {
   const matric = String(body.matric || "").trim().toUpperCase();
   const email = String(body.email || "").trim().toLowerCase();
   const otp = String(body.otp || "").trim().toUpperCase();
+  const requestedChallenge = String(body.challengeId || "");
   const userAgent = String(request.headers.get("user-agent") || "").slice(0, 250);
   if (!MATRIC_RE.test(matric) || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || !/^[A-F0-9]{8}$/.test(otp)) {
     return fail("Maklumat pendaftaran atau kod pengesahan tidak sah.", 400, requestId, "INVALID_OTP_INPUT");
@@ -245,9 +201,9 @@ async function verifyOtp(request, env, db, requestId) {
 
   const challenge = await db.prepare(
     "SELECT id, otp_hash, salt, attempts, status, expires_at FROM otp_challenges " +
-    "WHERE matric = ? AND email = ? COLLATE NOCASE AND status = 'PENDING' " +
+    "WHERE matric = ? AND email = ? COLLATE NOCASE AND status = 'PENDING' AND (? = '' OR id = ?) " +
     "ORDER BY created_at DESC LIMIT 1"
-  ).bind(matric, email).first();
+  ).bind(matric, email, requestedChallenge, requestedChallenge).first();
   if (!challenge) return fail("Kod tidak ditemui atau telah digunakan. Minta kod pengesahan baharu.", 404, requestId, "OTP_NOT_FOUND");
   if (Date.parse(challenge.expires_at) <= Date.now()) {
     await db.prepare("UPDATE otp_challenges SET status = 'EXPIRED' WHERE id = ? AND status = 'PENDING'")
@@ -285,20 +241,23 @@ async function verifyOtp(request, env, db, requestId) {
   const token = randomHex(32);
   const tokenHash = await digest(token + "|" + requiredSecret(env, "TOKEN_PEPPER"));
   const verifiedAt = new Date().toISOString();
+  const redemptionId = crypto.randomUUID();
   const results = await db.batch([
     db.prepare(
-      "UPDATE otp_challenges SET status = 'USED', verified_at = ? " +
-      "WHERE id = ? AND status = 'PENDING' AND expires_at > ? AND attempts < 5 AND otp_hash = ?"
-    ).bind(verifiedAt, challenge.id, verifiedAt, suppliedHash),
+      "UPDATE otp_challenges SET status = 'USED', verified_at = ?, redemption_id = ? " +
+      "WHERE id = ? AND status = 'PENDING' AND expires_at > ? AND attempts < 5 AND otp_hash = ? " +
+      "AND EXISTS (SELECT 1 FROM students WHERE matric = ? AND active = 1 AND (email IS NULL OR email = '' OR email = ?)) " +
+      "AND NOT EXISTS (SELECT 1 FROM students WHERE email = ? AND matric <> ?)"
+    ).bind(verifiedAt, redemptionId, challenge.id, verifiedAt, suppliedHash, matric, email, email, matric),
     db.prepare(
       "UPDATE students SET email = ?, claimed_at = COALESCE(claimed_at, ?), updated_at = ? " +
-      "WHERE matric = ? AND active = 1 AND (email IS NULL OR email = '' OR email = ? COLLATE NOCASE)"
-    ).bind(email, verifiedAt, verifiedAt, matric, email),
+      "WHERE matric = ? AND active = 1 AND EXISTS (SELECT 1 FROM otp_challenges WHERE id = ? AND redemption_id = ?)"
+    ).bind(email, verifiedAt, verifiedAt, matric, challenge.id, redemptionId),
     db.prepare(
       "INSERT INTO devices (token_hash, matric, email, user_agent, created_at, last_seen_at) " +
       "SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (" +
-      "SELECT 1 FROM otp_challenges WHERE id = ? AND status = 'USED' AND verified_at = ?)"
-    ).bind(tokenHash, matric, email, userAgent, verifiedAt, verifiedAt, challenge.id, verifiedAt)
+      "SELECT 1 FROM otp_challenges WHERE id = ? AND status = 'USED' AND redemption_id = ?)"
+    ).bind(tokenHash, matric, email, userAgent, verifiedAt, verifiedAt, challenge.id, redemptionId)
   ]);
   const challengeUsed = Number(results[0] && results[0].meta && results[0].meta.changes || 0);
   const deviceCreated = Number(results[2] && results[2].meta && results[2].meta.changes || 0);
@@ -334,12 +293,12 @@ async function requireDevice(request, env, db) {
   const device = await db.prepare(
     "SELECT d.token_hash, d.matric, d.email, s.full_name " +
     "FROM devices d JOIN students s ON s.matric = d.matric " +
-    "WHERE (d.token_hash = ? OR d.token_hash = ?) AND d.revoked_at IS NULL AND s.active = 1 " +
+    "WHERE (d.token_hash = ? OR d.token_hash = ?) AND d.revoked_at IS NULL AND d.local_revoked_at IS NULL AND s.active = 1 " +
     "AND s.email = d.email COLLATE NOCASE"
   ).bind(tokenHash, legacyTokenHash).first();
   if (device) {
-    await db.prepare("UPDATE devices SET last_seen_at = ? WHERE token_hash = ?")
-      .bind(new Date().toISOString(), device.token_hash).run();
+    await db.prepare("UPDATE devices SET last_seen_at = ? WHERE token_hash = ? AND last_seen_at < ?")
+      .bind(new Date().toISOString(), device.token_hash, addMinutes(new Date().toISOString(), -15)).run();
   }
   return device || null;
 }
@@ -421,13 +380,7 @@ async function getSessions(request, env, db, requestId) {
 
 async function resolveSession(sessionId, db) {
   const stored = await db.prepare("SELECT * FROM sessions WHERE id = ?").bind(sessionId).first();
-  if (stored) {
-    if (Number(stored.is_manual || 0) !== 1) {
-      const storedConfig = await getAppConfig(db);
-      if (!isTeachingDateAllowed(stored.session_date, storedConfig)) return null;
-    }
-    return stored;
-  }
+  if (stored && (stored.is_manual || stored.status !== "OPEN")) return stored;
   const parts = String(sessionId).split("|");
   if (parts.length !== 3) return null;
   const ruleId = parts[0];
@@ -443,17 +396,7 @@ async function resolveSession(sessionId, db) {
   if (malaysiaWeekday(date) !== rule.weekday) return null;
   if (rule.valid_from && dateKey < rule.valid_from) return null;
   if (rule.valid_until && dateKey > rule.valid_until) return null;
-  const startsAt = localDateTimeIso(dateKey, rule.start_time);
-  const endsAt = localDateTimeIso(dateKey, rule.end_time);
-  const openFrom = addMinutes(startsAt, -Number(rule.open_min_before || 0));
-  const closeAt = addMinutes(endsAt, Number(rule.close_min_after || 0));
-  return {
-    id: sessionId, rule_id: rule.rule_id, class_code: rule.class_code,
-    session_type: rule.session_type, session_date: dateKey,
-    starts_at: startsAt, ends_at: endsAt, open_from: openFrom, close_at: closeAt,
-    status: "OPEN", is_manual: 0, replacement_dates_json: "[]",
-    bkp_target_rule: rule.bkp_target_rule, notes: rule.notes || ""
-  };
+  return scheduledSession(rule, dateKey);
 }
 
 async function ensureSessionRow(db, session, createdBy) {
@@ -524,6 +467,17 @@ async function checkIn(request, env, db, requestId) {
   const sessionId = String(body.sessionId || "").trim();
   if (!sessionId) return fail("Sesi kehadiran tidak sah.", 400, requestId, "INVALID_SESSION");
 
+  const existing = await db.prepare(
+    "SELECT id, status, checked_in_at FROM attendance WHERE session_id = ? AND matric = ?"
+  ).bind(sessionId, device.matric).first();
+  if (existing) {
+    return json({
+      ok: true, status: "ALREADY_RECORDED",
+      attendance: existing,
+      message: "Kehadiran anda telah direkodkan sebelum ini."
+    }, 200, requestId);
+  }
+
   const session = await resolveSession(sessionId, db);
   if (!session || session.status !== "OPEN") return fail("Sesi ini tidak dibuka sekarang atau bukan untuk kelas anda.", 404, requestId, "SESSION_NOT_OPEN");
   const now = new Date();
@@ -536,17 +490,6 @@ async function checkIn(request, env, db, requestId) {
     "SELECT 1 AS ok FROM enrolments WHERE matric = ? AND class_code = ? AND session_type = ? AND active = 1"
   ).bind(device.matric, session.class_code, session.session_type).first();
   if (!enrolled) return fail("Anda tidak berdaftar untuk kelas ini.", 403, requestId, "NOT_ENROLLED");
-
-  const existing = await db.prepare(
-    "SELECT id, status, checked_in_at FROM attendance WHERE session_id = ? AND matric = ?"
-  ).bind(session.id, device.matric).first();
-  if (existing) {
-    return json({
-      ok: true, status: "ALREADY_RECORDED",
-      attendance: existing,
-      message: "Kehadiran anda telah direkodkan sebelum ini."
-    }, 200, requestId);
-  }
 
   const lat = body.lat === null || body.lat === undefined || body.lat === "" ? NaN : Number(body.lat);
   const lng = body.lng === null || body.lng === undefined || body.lng === "" ? NaN : Number(body.lng);
@@ -613,18 +556,19 @@ async function checkIn(request, env, db, requestId) {
     db.prepare(
       "INSERT OR IGNORE INTO attendance " +
       "(id, session_id, matric, full_name, class_code, session_type, checked_in_at, gps_lat, gps_lng, gps_accuracy_m, distance_m, gps_zone, status, bkp_sync_status, notes) " +
-      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'APPROVED_GPS', 'PENDING', ?)"
+      "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'APPROVED_GPS', 'PENDING', ? " +
+      "WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ? AND status = 'OPEN')"
     ).bind(
       attendanceId, session.id, device.matric, device.full_name, session.class_code,
       session.session_type, nowIso, lat, lng, accuracy, Math.round(nearest.distance),
-      nearest.name, "Lokasi memenuhi semakan radius dan ketepatan GPS."
+      nearest.name, "Lokasi memenuhi semakan radius dan ketepatan GPS.", session.id
     ),
     db.prepare(
       "INSERT OR IGNORE INTO sync_outbox " +
       "(id, dedupe_key, event_type, payload_json, status, attempts, created_at, next_attempt_at) " +
       "SELECT ?, 'attendance:' || a.id, 'BKP_MARK_PRESENT', ?, 'PENDING', 0, ?, ? " +
-      "FROM attendance a WHERE a.session_id = ? AND a.matric = ?"
-    ).bind(outboxId, payloadJson, nowIso, nowIso, session.id, device.matric),
+      "FROM attendance a WHERE a.id = ?"
+    ).bind(outboxId, payloadJson, nowIso, nowIso, attendanceId),
     db.prepare(
       "SELECT id, session_id, matric, status, checked_in_at, bkp_sync_status " +
       "FROM attendance WHERE session_id = ? AND matric = ?"
@@ -632,7 +576,7 @@ async function checkIn(request, env, db, requestId) {
   ]);
 
   const attendance = results[2] && results[2].results && results[2].results[0];
-  if (!attendance) return fail("Kehadiran tidak dapat direkodkan. Sila cuba sekali lagi.", 500, requestId, "ATTENDANCE_WRITE_FAILED");
+  if (!attendance) return fail("Sesi ini telah ditutup.", 409, requestId, "SESSION_NOT_OPEN");
 
   if (Number(results[0] && results[0].meta && results[0].meta.changes || 0) === 1) {
     await db.prepare(
@@ -728,8 +672,8 @@ async function adminPendingReviews(db, requestId) {
 async function adminOpenSessions(db, requestId) {
   const rows = await db.prepare(
     "SELECT id, class_code, session_type, session_date, starts_at, ends_at, close_at, notes " +
-    "FROM sessions WHERE is_manual = 1 AND status = 'OPEN' ORDER BY created_at DESC"
-  ).all();
+    "FROM sessions WHERE is_manual = 1 AND status = 'OPEN' AND close_at >= ? ORDER BY created_at DESC"
+  ).bind(new Date().toISOString()).all();
   return json({ ok: true, sessions: rows.results || [] }, 200, requestId);
 }
 
@@ -843,30 +787,30 @@ async function adminOpenManualSession(env, db, request, requestId, adminEmail) {
   const sessionNote = "SESI GANTIAN dibuka melalui Cloudflare. Menggantikan tarikh BKP: " +
     replacementDates.join("; ") + "." + (note ? " Catatan: " + note : "");
 
-  await db.prepare(
-    "INSERT INTO sessions " +
-    "(id, rule_id, class_code, session_type, session_date, starts_at, ends_at, open_from, close_at, status, is_manual, replacement_dates_json, notes, created_by, created_at) " +
-    "VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, 'OPEN', 1, ?, ?, ?, ?)"
-  ).bind(
-    id, classCode, type, sessionDate, startsAt, endsAt, startsAt, closeAt,
-    JSON.stringify(replacementDates), sessionNote, adminEmail, startsAt
-  ).run();
-
   const sessionPayload = {
-    action: "OPEN", sessionId: id, ruleId: "MANUAL", classCode: classCode,
-    sessionType: type, sessionDate: sessionDate, startsAt: startsAt,
-    endsAt: endsAt, openFrom: startsAt, closeAt: closeAt,
+    action: "OPEN", sessionId: id, ruleId: "MANUAL", classCode, sessionType: type,
+    sessionDate, startsAt, endsAt, openFrom: startsAt, closeAt,
     replacementForDates: replacementDates, notes: sessionNote
   };
-  await db.prepare(
-    "INSERT INTO sync_outbox (id, dedupe_key, event_type, payload_json, status, attempts, created_at, next_attempt_at) " +
-    "VALUES (?, ?, 'SESSION_OPEN', ?, 'PENDING', 0, ?, ?)"
-  ).bind(crypto.randomUUID(), "session-open:" + id, JSON.stringify(sessionPayload), startsAt, startsAt).run();
-
-  await db.prepare(
-    "INSERT INTO audit_log (id, actor, action, entity_type, entity_id, details_json, created_at) " +
-    "VALUES (?, ?, 'MANUAL_SESSION_OPENED', 'SESSION', ?, ?, ?)"
-  ).bind(crypto.randomUUID(), adminEmail, id, JSON.stringify({ classCode: classCode, sessionType: type, durationMinutes: duration, replacementDates: replacementDates }), startsAt).run();
+  const [opened] = await db.batch([
+    db.prepare(
+      "INSERT INTO sessions (id, class_code, session_type, session_date, starts_at, ends_at, open_from, close_at, " +
+      "is_manual, replacement_dates_json, notes, created_by, created_at) " +
+      "SELECT ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ? WHERE NOT EXISTS (" +
+      "SELECT 1 FROM sessions WHERE class_code = ? AND session_type = ? AND is_manual = 1 AND status = 'OPEN' " +
+      "AND open_from <= ? AND close_at >= ?)"
+    ).bind(id, classCode, type, sessionDate, startsAt, endsAt, startsAt, closeAt,
+      JSON.stringify(replacementDates), sessionNote, adminEmail, startsAt, classCode, type, startsAt, startsAt),
+    db.prepare(
+      "INSERT INTO sync_outbox (id, dedupe_key, event_type, payload_json, created_at, next_attempt_at) " +
+      "SELECT ?, ?, 'SESSION_OPEN', ?, ?, ? FROM sessions WHERE id = ?"
+    ).bind(crypto.randomUUID(), "session-open:" + id, JSON.stringify(sessionPayload), startsAt, startsAt, id),
+    db.prepare(
+      "INSERT INTO audit_log (id, actor, action, entity_type, entity_id, details_json, created_at) " +
+      "SELECT ?, ?, 'MANUAL_SESSION_OPENED', 'SESSION', id, ?, ? FROM sessions WHERE id = ?"
+    ).bind(crypto.randomUUID(), adminEmail, JSON.stringify({ replacementDates, durationMinutes: duration }), startsAt, id)
+  ]);
+  if (!opened.meta.changes) return fail("Sesi gantian kelas ini masih aktif.", 409, requestId, "MANUAL_SESSION_ALREADY_OPEN");
 
   return json({ ok: true, sessionId: id, startsAt: startsAt, endsAt: endsAt, message: "Sesi gantian berjaya dibuka." }, 201, requestId);
 }
@@ -878,10 +822,6 @@ async function adminCloseManualSession(db, request, requestId, adminEmail) {
   const session = await db.prepare("SELECT * FROM sessions WHERE id = ? AND is_manual = 1").bind(id).first();
   if (!session) return fail("Sesi gantian tidak ditemui.", 404, requestId, "SESSION_NOT_FOUND");
   const now = new Date().toISOString();
-  const result = await db.prepare(
-    "UPDATE sessions SET status = 'CLOSED', closed_at = ? WHERE id = ? AND is_manual = 1 AND status = 'OPEN'"
-  ).bind(now, id).run();
-  if (Number(result.meta && result.meta.changes || 0) !== 1) return fail("Sesi gantian tidak ditemui atau telah ditutup.", 404, requestId, "SESSION_NOT_OPEN");
   const closePayload = {
     action: "CLOSE", sessionId: session.id, classCode: session.class_code,
     sessionType: session.session_type, sessionDate: session.session_date,
@@ -890,14 +830,20 @@ async function adminCloseManualSession(db, request, requestId, adminEmail) {
     replacementForDates: JSON.parse(session.replacement_dates_json || "[]"),
     notes: session.notes || "", closedAt: now
   };
-  await db.prepare(
-    "INSERT INTO sync_outbox (id, dedupe_key, event_type, payload_json, status, attempts, created_at, next_attempt_at) " +
-    "VALUES (?, ?, 'SESSION_CLOSE', ?, 'PENDING', 0, ?, ?)"
-  ).bind(crypto.randomUUID(), "session-close:" + id, JSON.stringify(closePayload), now, now).run();
-
-  await db.prepare(
-    "INSERT INTO audit_log (id, actor, action, entity_type, entity_id, created_at) VALUES (?, ?, 'MANUAL_SESSION_CLOSED', 'SESSION', ?, ?)"
-  ).bind(crypto.randomUUID(), adminEmail, id, now).run();
+  const persistenceId = crypto.randomUUID();
+  const [closed] = await db.batch([
+    db.prepare("UPDATE sessions SET status = 'CLOSED', closed_at = ? WHERE id = ? AND is_manual = 1 AND status = 'OPEN'")
+      .bind(now, id),
+    db.prepare(
+      "INSERT INTO sync_outbox (id, dedupe_key, event_type, payload_json, created_at, next_attempt_at) " +
+      "SELECT ?, ?, 'SESSION_CLOSE', ?, ?, ? WHERE changes() = 1 ON CONFLICT(dedupe_key) DO NOTHING"
+    ).bind(persistenceId, "session-close:" + id, JSON.stringify(closePayload), now, now),
+    db.prepare(
+      "INSERT INTO audit_log (id, actor, action, entity_type, entity_id, created_at) " +
+      "SELECT ?, ?, 'MANUAL_SESSION_CLOSED', 'SESSION', ?, ? FROM sync_outbox WHERE id = ?"
+    ).bind(crypto.randomUUID(), adminEmail, id, now, persistenceId)
+  ]);
+  if (!closed.meta.changes) return fail("Sesi gantian telah ditutup.", 409, requestId, "SESSION_NOT_OPEN");
   return json({ ok: true, message: "Sesi gantian telah ditutup." }, 200, requestId);
 }
 
@@ -914,10 +860,16 @@ async function adminDecideManual(db, request, requestId, adminEmail) {
 
   const now = new Date().toISOString();
   if (decision === "REJECTED") {
-    const result = await db.prepare(
-      "UPDATE manual_review SET decision = 'REJECTED', decided_by = ?, decided_at = ?, admin_note = ? " +
-      "WHERE request_id = ? AND decision = 'PENDING'"
-    ).bind(adminEmail, now, note, reviewId).run();
+    const [result] = await db.batch([
+      db.prepare(
+        "UPDATE manual_review SET decision = 'REJECTED', decided_by = ?, decided_at = ?, admin_note = ? " +
+        "WHERE request_id = ? AND decision = 'PENDING'"
+      ).bind(adminEmail, now, note, reviewId),
+      db.prepare(
+        "INSERT INTO audit_log (id, actor, action, entity_type, entity_id, details_json, created_at) " +
+        "SELECT ?, ?, 'MANUAL_REJECTED', 'REVIEW', ?, ?, ? WHERE changes() = 1"
+      ).bind(crypto.randomUUID(), adminEmail, reviewId, JSON.stringify({ note }), now)
+    ]);
     if (Number(result.meta && result.meta.changes || 0) !== 1) return fail("Permintaan telah diproses oleh pengguna lain.", 409, requestId, "REVIEW_ALREADY_DECIDED");
     return json({ ok: true, decision: decision, message: "Permintaan kehadiran ditolak." }, 200, requestId);
   }
@@ -943,21 +895,25 @@ async function adminDecideManual(db, request, requestId, adminEmail) {
       "WHERE request_id = ? AND decision = 'PENDING'"
     ).bind(adminEmail, now, note, reviewId),
     db.prepare(
+      "INSERT INTO audit_log (id, actor, action, entity_type, entity_id, details_json, created_at) " +
+      "SELECT ?, ?, 'MANUAL_APPROVED', 'REVIEW', ?, ?, ? WHERE changes() = 1"
+    ).bind(crypto.randomUUID(), adminEmail, reviewId, JSON.stringify({ note }), now),
+    db.prepare(
       "INSERT OR IGNORE INTO attendance " +
       "(id, session_id, matric, full_name, class_code, session_type, checked_in_at, gps_accuracy_m, distance_m, status, bkp_sync_status, notes) " +
       "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'APPROVED_MANUAL', 'PENDING', ? " +
-      "WHERE EXISTS (SELECT 1 FROM manual_review WHERE request_id = ? AND decision = 'APPROVED' AND decided_at = ?)"
+      "WHERE changes() = 1"
     ).bind(
       attendanceId, session.id, review.matric, review.full_name, review.class_code,
       session.session_type, review.requested_at, review.gps_accuracy_m, review.gps_distance_m,
-      note || "Diluluskan secara manual oleh pensyarah.", reviewId, now
+      note || "Diluluskan secara manual oleh pensyarah."
     ),
     db.prepare(
       "INSERT OR IGNORE INTO sync_outbox " +
       "(id, dedupe_key, event_type, payload_json, status, attempts, created_at, next_attempt_at) " +
       "SELECT ?, 'attendance:' || a.id, 'BKP_MARK_PRESENT', ?, 'PENDING', 0, ?, ? " +
-      "FROM attendance a WHERE a.session_id = ? AND a.matric = ?"
-    ).bind(outboxId, JSON.stringify(payload), now, now, session.id, review.matric)
+      "FROM attendance a WHERE a.id = ?"
+    ).bind(outboxId, JSON.stringify(payload), now, now, attendanceId)
   ]);
   if (Number(results[0] && results[0].meta && results[0].meta.changes || 0) !== 1) {
     return fail("Permintaan telah diproses oleh pengguna lain.", 409, requestId, "REVIEW_ALREADY_DECIDED");
@@ -965,11 +921,16 @@ async function adminDecideManual(db, request, requestId, adminEmail) {
   return json({ ok: true, decision: decision, message: "Kehadiran diluluskan. BKP menunggu penyegerakan." }, 200, requestId);
 }
 
+function addImportRow(imports, sql, row) {
+  if (!imports.has(sql)) imports.set(sql, []);
+  imports.get(sql).push(row);
+}
+
 async function rosterSync(request, env, db, requestId) {
   const expected = requiredSecret(env, "ROSTER_SYNC_SECRET");
   const supplied = request.headers.get("x-roster-sync-secret") || "";
   if (!safeEqual(expected, supplied)) return fail("Akses penyegerakan roster tidak dibenarkan.", 403, requestId, "ROSTER_SYNC_FORBIDDEN");
-  const body = await readJson(request);
+  const body = await readJson(request, 2_000_000);
   const students = Array.isArray(body.students) ? body.students : [];
   const enrolments = Array.isArray(body.enrolments) ? body.enrolments : [];
   const rules = Array.isArray(body.sessionRules) ? body.sessionRules : [];
@@ -982,28 +943,28 @@ async function rosterSync(request, env, db, requestId) {
   }
 
   const now = new Date().toISOString();
-  const statements = [];
+  const imports = new Map();
   for (const s of students) {
     const matric = String(s.matric || "").trim().toUpperCase();
     if (!MATRIC_RE.test(matric)) continue;
     const email = String(s.email || "").trim().toLowerCase();
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) continue;
-    statements.push(db.prepare(
-      "INSERT INTO students (matric, full_name, email, active, updated_at) VALUES (?, ?, ?, ?, ?) " +
+    addImportRow(imports,
+      "INSERT INTO students (matric, full_name, email, active, updated_at) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]'), json_extract(value, '$[4]') FROM json_each(?) WHERE 1 " +
       "ON CONFLICT(matric) DO UPDATE SET full_name = excluded.full_name, " +
       "email = CASE WHEN excluded.email IS NOT NULL AND excluded.email <> '' THEN excluded.email ELSE students.email END, " +
       "active = excluded.active, updated_at = excluded.updated_at"
-    ).bind(matric, String(s.fullName || "").trim(), email || null, s.active === false ? 0 : 1, now));
+    , [matric, String(s.fullName || "").trim(), email || null, s.active === false ? 0 : 1, now]);
   }
   for (const e of enrolments) {
     const matric = String(e.matric || "").trim().toUpperCase();
     const classCode = String(e.classCode || "").trim();
     const type = String(e.sessionType || "").trim().toUpperCase();
     if (!MATRIC_RE.test(matric) || !classCode || !["LECTURE","TUTORIAL","PRACTICAL"].includes(type)) continue;
-    statements.push(db.prepare(
-      "INSERT INTO enrolments (matric, class_code, session_type, active, updated_at) VALUES (?, ?, ?, ?, ?) " +
+    addImportRow(imports,
+      "INSERT INTO enrolments (matric, class_code, session_type, active, updated_at) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]'), json_extract(value, '$[4]') FROM json_each(?) WHERE 1 " +
       "ON CONFLICT(matric, class_code, session_type) DO UPDATE SET active = excluded.active, updated_at = excluded.updated_at"
-    ).bind(matric, classCode, type, e.active === false ? 0 : 1, now));
+    , [matric, classCode, type, e.active === false ? 0 : 1, now]);
   }
   for (const r of rules) {
     const ruleId = String(r.ruleId || "").trim();
@@ -1014,37 +975,37 @@ async function rosterSync(request, env, db, requestId) {
     const end = String(r.endTime || "").trim();
     if (!ruleId || !classCode || !["LECTURE","TUTORIAL","PRACTICAL"].includes(type) ||
         !["MONDAY","TUESDAY","WEDNESDAY","THURSDAY","FRIDAY","SATURDAY","SUNDAY"].includes(weekday) ||
-        !/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end)) continue;
-    statements.push(db.prepare(
+        !/^([01]\d|2[0-3]):[0-5]\d$/.test(start) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(end) || end <= start) continue;
+    addImportRow(imports,
       "INSERT INTO session_rules " +
       "(rule_id, class_code, session_type, weekday, start_time, end_time, open_min_before, close_min_after, bkp_target_rule, active, valid_from, valid_until, notes, updated_at) " +
-      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+      "SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]'), json_extract(value, '$[4]'), json_extract(value, '$[5]'), json_extract(value, '$[6]'), json_extract(value, '$[7]'), json_extract(value, '$[8]'), json_extract(value, '$[9]'), json_extract(value, '$[10]'), json_extract(value, '$[11]'), json_extract(value, '$[12]'), json_extract(value, '$[13]') FROM json_each(?) WHERE 1 " +
       "ON CONFLICT(rule_id) DO UPDATE SET class_code=excluded.class_code, session_type=excluded.session_type, weekday=excluded.weekday, " +
       "start_time=excluded.start_time, end_time=excluded.end_time, open_min_before=excluded.open_min_before, " +
       "close_min_after=excluded.close_min_after, bkp_target_rule=excluded.bkp_target_rule, active=excluded.active, " +
       "valid_from=excluded.valid_from, valid_until=excluded.valid_until, notes=excluded.notes, updated_at=excluded.updated_at"
-    ).bind(
-      ruleId, classCode, type, weekday, start, end, Number(r.openMinBefore || 15),
-      Number(r.closeMinAfter || 15), String(r.bkpTargetRule || "SAME_DATE"),
+    , [
+      ruleId, classCode, type, weekday, start, end, Number(r.openMinBefore ?? 15),
+      Number(r.closeMinAfter ?? 15), String(r.bkpTargetRule || "SAME_DATE"),
       r.active === false ? 0 : 1, r.validFrom || null, r.validUntil || null,
       String(r.notes || "").slice(0, 500), now
-    ));
+    ]);
   }
   for (const m of mappings) {
     const classCode = String(m.classCode || "").trim();
     if (!classCode || !m.workbookId || !m.sourceTab) continue;
-    statements.push(db.prepare(
+    addImportRow(imports,
       "INSERT INTO bkp_mappings " +
       "(class_code, source_workbook_id, source_tab, official_name_col, matric_col, date_header_row, first_data_row, last_data_row, special_rule, notes, updated_at) " +
-      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+      "SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]'), json_extract(value, '$[4]'), json_extract(value, '$[5]'), json_extract(value, '$[6]'), json_extract(value, '$[7]'), json_extract(value, '$[8]'), json_extract(value, '$[9]'), json_extract(value, '$[10]') FROM json_each(?) WHERE 1 " +
       "ON CONFLICT(class_code) DO UPDATE SET source_workbook_id=excluded.source_workbook_id, source_tab=excluded.source_tab, " +
       "official_name_col=excluded.official_name_col, matric_col=excluded.matric_col, date_header_row=excluded.date_header_row, " +
       "first_data_row=excluded.first_data_row, last_data_row=excluded.last_data_row, special_rule=excluded.special_rule, notes=excluded.notes, updated_at=excluded.updated_at"
-    ).bind(
+    , [
       classCode, String(m.workbookId), String(m.sourceTab), String(m.nameCol || "B"),
       String(m.matricCol || "C"), Number(m.dateHeaderRow || 11), Number(m.firstDataRow || 12),
       Number(m.lastDataRow || 209), String(m.specialRule || "SAME_DATE"), String(m.notes || ""), now
-    ));
+    ]);
   }
 
   const allowedConfigKeys = [
@@ -1054,10 +1015,10 @@ async function rosterSync(request, env, db, requestId) {
   ];
   for (const key of allowedConfigKeys) {
     if (appConfigInput[key] === undefined || appConfigInput[key] === null) continue;
-    statements.push(db.prepare(
-      "INSERT INTO app_config (config_key, config_value, updated_at) VALUES (?, ?, ?) " +
+    addImportRow(imports,
+      "INSERT INTO app_config (config_key, config_value, updated_at) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]') FROM json_each(?) WHERE 1 " +
       "ON CONFLICT(config_key) DO UPDATE SET config_value = excluded.config_value, updated_at = excluded.updated_at"
-    ).bind(key, String(appConfigInput[key]), now));
+    , [key, String(appConfigInput[key]), now]);
   }
 
   // Upsert every V11 device hash with its current active/revoked state.
@@ -1073,27 +1034,147 @@ async function rosterSync(request, env, db, requestId) {
     const lastSeenAt = Number.isFinite(Date.parse(d.lastSeenAt)) ? new Date(d.lastSeenAt).toISOString() : createdAt;
     const isActive = d.active === true;
     const revokedAt = isActive ? null : now;
-    statements.push(db.prepare(
+    addImportRow(imports,
       "INSERT INTO devices (token_hash, matric, email, user_agent, created_at, last_seen_at, revoked_at, source) " +
-      "VALUES (?, ?, ?, ?, ?, ?, ?, 'V11') " +
+      "SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]'), json_extract(value, '$[4]'), json_extract(value, '$[5]'), json_extract(value, '$[6]'), 'V11' FROM json_each(?) WHERE 1 " +
       "ON CONFLICT(token_hash) DO UPDATE SET matric = excluded.matric, email = excluded.email, " +
       "user_agent = excluded.user_agent, created_at = excluded.created_at, last_seen_at = excluded.last_seen_at, " +
       "revoked_at = excluded.revoked_at, source = 'V11'"
-    ).bind(tokenHash, matric, email, String(d.userAgent || "").slice(0, 250), createdAt, lastSeenAt, revokedAt));
+    , [tokenHash, matric, email, String(d.userAgent || "").slice(0, 250), createdAt, lastSeenAt, revokedAt]);
     acceptedDevices++;
     if (isActive) activeLegacyDevices++;
   }
 
-  let written = 0;
-  for (let i = 0; i < statements.length; i += 75) {
-    const result = await db.batch(statements.slice(i, i + 75));
-    written += result.reduce((n, x) => n + Number(x.meta && x.meta.changes || 0), 0);
+  const statements = [];
+  for (const [sql, rows] of imports) {
+    let chunk = [];
+    let bytes = 2;
+    for (const row of rows) {
+      const size = new TextEncoder().encode(JSON.stringify(row)).length + 1;
+      if (size > 60_000) return fail("Baris roster terlalu besar.", 413, requestId, "ROSTER_ROW_TOO_LARGE");
+      if (bytes + size > 60_000) {
+        statements.push(db.prepare(sql).bind(JSON.stringify(chunk)));
+        chunk = [];
+        bytes = 2;
+      }
+      chunk.push(row);
+      bytes += size;
+    }
+    if (chunk.length) statements.push(db.prepare(sql).bind(JSON.stringify(chunk)));
   }
+  statements.push(db.prepare(
+    "INSERT INTO audit_log (id, actor, action, entity_type, created_at) VALUES (?, 'V11', 'ROSTER_SYNC', 'ROSTER', ?)"
+  ).bind(crypto.randomUUID(), now));
+  const results = await db.batch(statements);
+  const written = results.slice(0, -1).reduce((total, result) => total + result.meta.changes, 0);
   return json({
     ok: true, received: { students: students.length, enrolments: enrolments.length, rules: rules.length, mappings: mappings.length, legacyDeviceRecords: acceptedDevices, activeLegacyDevices: activeLegacyDevices },
     writes: written, syncedAt: now,
     note: "Official email bindings and V11 device hashes with their active/revoked states were synced privately. Raw device tokens and OTP hashes are never imported; Cloudflare-issued devices are preserved."
   }, 200, requestId);
+}
+
+async function studentRecords(request, env, db, requestId, path, method) {
+  const device = await requireDevice(request, env, db);
+  if (!device) return fail("Peranti belum didaftarkan.", 401, requestId, "DEVICE_NOT_REGISTERED");
+  if (path === "/auth/revoke-device" && method === "POST") {
+    const now = new Date().toISOString();
+    await db.batch([
+      db.prepare("UPDATE devices SET local_revoked_at = ? WHERE token_hash = ?").bind(now, device.token_hash),
+      db.prepare("INSERT INTO audit_log (id, actor, action, entity_type, entity_id, created_at) VALUES (?, ?, 'DEVICE_REVOKED', 'STUDENT', ?, ?)")
+        .bind(crypto.randomUUID(), device.email, device.matric, now)
+    ]);
+    return json({ ok: true }, 200, requestId);
+  }
+  const rows = await db.prepare(
+    "SELECT s.session_date, s.class_code, s.session_type, a.status, a.checked_in_at, a.bkp_sync_status " +
+    "FROM attendance a JOIN sessions s ON s.id = a.session_id WHERE a.matric = ? " +
+    "UNION ALL SELECT s.session_date, s.class_code, s.session_type, r.decision, r.requested_at, NULL " +
+    "FROM manual_review r JOIN sessions s ON s.id = r.session_id WHERE r.matric = ? " +
+    "AND NOT EXISTS (SELECT 1 FROM attendance a WHERE a.session_id = r.session_id AND a.matric = r.matric) " +
+    "ORDER BY checked_in_at DESC LIMIT 100"
+  ).bind(device.matric, device.matric).all();
+  return json({ ok: true, records: rows.results }, 200, requestId);
+}
+
+const REPORT_QUERIES = {
+  attendance: "SELECT a.session_id, s.session_date, a.class_code, a.session_type, a.matric, a.full_name, a.status, a.checked_in_at, a.bkp_sync_status " +
+    "FROM attendance a JOIN sessions s ON s.id = a.session_id WHERE (? = '' OR s.session_date = ?) " +
+    "ORDER BY a.checked_in_at DESC, a.id LIMIT 100 OFFSET ?",
+  alerts: "SELECT n.session_id, s.session_date, s.class_code, s.session_type, n.matric, st.full_name, n.created_at, " +
+    "CASE WHEN a.id IS NULL THEN 'BELUM HADIR' ELSE 'DIREKODKAN' END AS status " +
+    "FROM non_checkin_alerts n JOIN sessions s ON s.id = n.session_id JOIN students st ON st.matric = n.matric " +
+    "LEFT JOIN attendance a ON a.session_id = n.session_id AND a.matric = n.matric " +
+    "WHERE (? = '' OR s.session_date = ?) ORDER BY n.created_at DESC, n.session_id, n.matric LIMIT 100 OFFSET ?",
+  sync: "SELECT id, event_type, status, attempts, created_at, next_attempt_at, last_error FROM sync_outbox " +
+    "WHERE status IN ('RETRY','REVIEW','DEAD') ORDER BY created_at DESC, id LIMIT 100 OFFSET ?",
+  audit: "SELECT actor, action, entity_type, entity_id, details_json, created_at FROM audit_log ORDER BY created_at DESC, id LIMIT 100 OFFSET ?",
+  sessions: "SELECT id, class_code, session_type, session_date, starts_at, close_at, " +
+    "CASE WHEN status = 'OPEN' AND close_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now') THEN 'CLOSED' ELSE status END AS status FROM sessions " +
+    "WHERE (? = '' OR session_date = ?) ORDER BY starts_at DESC, id LIMIT 100 OFFSET ?",
+  roster: "SELECT matric, full_name, email, active FROM students ORDER BY matric LIMIT 100 OFFSET ?"
+};
+
+async function adminReport(request, db, requestId) {
+  const params = new URL(request.url).searchParams;
+  const report = params.get("report") || "attendance";
+  const date = params.get("date") || "";
+  const offset = Number(params.get("offset") || 0);
+  if (!Object.hasOwn(REPORT_QUERIES, report) || !Number.isSafeInteger(offset) || offset < 0 ||
+      (date && !/^\d{4}-\d{2}-\d{2}$/.test(date))) {
+    return fail("Parameter laporan tidak sah.", 400, requestId, "INVALID_REPORT");
+  }
+  const args = ["attendance", "alerts", "sessions"].includes(report) ? [date, date, offset] : [offset];
+  const rows = await db.prepare(REPORT_QUERIES[report]).bind(...args).all();
+  return json({ ok: true, records: rows.results }, 200, requestId);
+}
+
+async function adminMarkPresent(request, db, requestId, adminEmail) {
+  const body = await readJson(request);
+  const matric = String(body.matric || "").trim().toUpperCase();
+  const sessionId = String(body.sessionId || "").trim();
+  const note = String(body.note || "").trim().slice(0, 500);
+  if (!MATRIC_RE.test(matric) || !sessionId || !note) {
+    return fail("Masukkan sesi, nombor matrik dan sebab pengesahan.", 400, requestId, "INVALID_OVERRIDE");
+  }
+  const session = await resolveSession(sessionId, db);
+  if (!session || session.status === "CANCELLED" || session.starts_at > new Date().toISOString()) {
+    return fail("Sesi tidak sah.", 404, requestId, "SESSION_NOT_FOUND");
+  }
+  const student = await db.prepare(
+    "SELECT s.full_name FROM students s JOIN enrolments e ON s.matric = e.matric " +
+    "WHERE s.matric = ? AND s.active = 1 AND e.active = 1 AND e.class_code = ? AND e.session_type = ?"
+  ).bind(matric, session.class_code, session.session_type).first();
+  if (!student) return fail("Pelajar tidak berdaftar untuk kelas ini.", 403, requestId, "NOT_ENROLLED");
+  await ensureSessionRow(db, session, adminEmail);
+  const now = new Date().toISOString();
+  const id = crypto.randomUUID();
+  const payload = {
+    attendanceId: id, sessionId, matric, fullName: student.full_name, classCode: session.class_code,
+    sessionType: session.session_type, sessionDate: session.session_date, ruleId: session.rule_id || "",
+    startsAt: session.starts_at, endsAt: session.ends_at, openFrom: session.open_from, closeAt: session.close_at,
+    notes: session.notes, checkedInAt: now, status: "APPROVED_MANUAL", manual: !!session.is_manual,
+    replacementForDates: JSON.parse(session.replacement_dates_json), bkpTargetRule: session.bkp_target_rule
+  };
+  const results = await db.batch([
+    db.prepare(
+      "INSERT INTO attendance (id, session_id, matric, full_name, class_code, session_type, checked_in_at, status, notes) " +
+      "VALUES (?, ?, ?, ?, ?, ?, ?, 'APPROVED_MANUAL', ?) ON CONFLICT(session_id, matric) DO NOTHING"
+    ).bind(id, sessionId, matric, student.full_name, session.class_code, session.session_type, now, note),
+    db.prepare(
+      "INSERT INTO sync_outbox (id, dedupe_key, event_type, payload_json, created_at, next_attempt_at) " +
+      "SELECT ?, ?, 'BKP_MARK_PRESENT', ?, ?, ? FROM attendance WHERE id = ?"
+    ).bind(crypto.randomUUID(), "attendance:" + id, JSON.stringify(payload), now, now, id),
+    db.prepare(
+      "INSERT INTO audit_log (id, actor, action, entity_type, entity_id, details_json, created_at) " +
+      "SELECT ?, ?, 'ADMIN_MARK_PRESENT', 'ATTENDANCE', id, ?, ? FROM attendance WHERE id = ?"
+    ).bind(crypto.randomUUID(), adminEmail, JSON.stringify({ note }), now, id),
+    db.prepare(
+      "UPDATE manual_review SET decision = 'APPROVED', decided_by = ?, decided_at = ?, admin_note = ? " +
+      "WHERE session_id = ? AND matric = ? AND decision = 'PENDING' AND EXISTS (SELECT 1 FROM attendance WHERE id = ?)"
+    ).bind(adminEmail, now, note, sessionId, matric, id)
+  ]);
+  return json({ ok: true, status: results[0].meta.changes ? "RECORDED" : "ALREADY_RECORDED" }, 200, requestId);
 }
 
 export async function onRequest(context) {
@@ -1107,7 +1188,7 @@ export async function onRequest(context) {
 
   try {
     if (!db) return fail("D1 database binding DB is not configured.", 503, requestId, "DATABASE_NOT_CONFIGURED");
-    if (env.APP_ENV !== "production" || env.DEMO_MODE === "true") {
+    if (env.APP_ENV !== "production" || env.DEMO_MODE !== "false") {
       return fail("Production API configuration is not enabled.", 503, requestId, "PRODUCTION_CONFIG_REQUIRED");
     }
 
@@ -1135,6 +1216,12 @@ export async function onRequest(context) {
     if (method === "POST" && path === "/attendance/check-in") return await checkIn(request, env, db, requestId);
     if (method === "POST" && path === "/attendance/manual-request") return await manualRequest(request, env, db, requestId);
 
+    if ((method === "GET" && path === "/attendance/history") || (method === "POST" && path === "/auth/revoke-device")) {
+      return await studentRecords(request, env, db, requestId, path, method);
+    }
+
+    if (method === "POST" && (path === "/integrations/roster-sync" || path === "/admin/roster-sync")) return await rosterSync(request, env, db, requestId);
+
     if (path.startsWith("/admin/") || path === "/admin") {
       let adminEmail;
       try { adminEmail = await requireAdmin(request, env); }
@@ -1142,6 +1229,8 @@ export async function onRequest(context) {
         const message = error && error.message ? error.message : "ADMIN_ACCESS_REQUIRED";
         return fail("Akses pentadbir tidak dibenarkan atau belum dikonfigurasi.", 403, requestId, message);
       }
+      if (method === "GET" && path === "/admin/report") return await adminReport(request, db, requestId);
+      if (method === "POST" && path === "/admin/attendance/mark-present") return await adminMarkPresent(request, db, requestId, adminEmail);
       if (method === "GET" && path === "/admin/overview") return await adminOverview(db, requestId, adminEmail);
       if (method === "GET" && path === "/admin/classes") return await adminClasses(db, requestId);
       if (method === "GET" && path === "/admin/replacement-dates") return await adminReplacementDates(env, request, requestId);
@@ -1154,7 +1243,6 @@ export async function onRequest(context) {
       return fail("Admin endpoint not found.", 404, requestId, "NOT_FOUND");
     }
 
-    if (method === "POST" && path === "/admin/roster-sync") return await rosterSync(request, env, db, requestId);
     return fail("API endpoint not found.", 404, requestId, "NOT_FOUND");
   } catch (error) {
     if (error && error.message === "BODY_TOO_LARGE") return fail("Saiz permintaan melebihi had.", 413, requestId, "BODY_TOO_LARGE");

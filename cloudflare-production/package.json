@@ -6,9 +6,11 @@
   "scripts": {
     "dev": "wrangler pages dev public",
     "db:apply": "wrangler d1 migrations apply sakms-attendance-production --remote",
-    "worker:deploy": "wrangler deploy --config wrangler.worker.toml"
+    "worker:deploy": "wrangler deploy --config wrangler.worker.toml",
+    "test": "node --test tests/operations.test.mjs && python3 tests/schema_smoke.py"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"
-  }
+  },
+  "type": "module"
 }

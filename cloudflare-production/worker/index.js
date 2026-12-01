@@ -1,3 +1,5 @@
+import { addMinutes, recordNonCheckinAlerts } from "../lib/schedule.js";
+
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
@@ -13,7 +15,9 @@ async function callAppsScriptBridge(env, payload, functionName) {
 
   const requestId = randomId();
   const callback = "sakmsCb" + requestId.slice(0, 10);
+  const signal = AbortSignal.timeout(15000);
   const post = await fetch(gasUrl, {
+    signal,
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -31,7 +35,7 @@ async function callAppsScriptBridge(env, payload, functionName) {
     statusUrl.searchParams.set("api", "status");
     statusUrl.searchParams.set("requestId", requestId);
     statusUrl.searchParams.set("prefix", callback);
-    const response = await fetch(statusUrl.toString(), { redirect: "follow" });
+    const response = await fetch(statusUrl.toString(), { redirect: "follow", signal });
     if (!response.ok) continue;
     const raw = await response.text();
     const prefix = callback + "(";
@@ -52,11 +56,19 @@ async function callAppsScriptBridge(env, payload, functionName) {
   throw new Error("APPS_SCRIPT_BRIDGE_TIMEOUT");
 }
 
-async function updateJob(db, job, lease, status, nextAttempt, errorText, completedAt) {
-  await db.prepare(
+async function updateJob(db, job, lease, status, nextAttempt, errorText, completedAt, attendanceId, attendanceStatus) {
+  const statements = [];
+  if (attendanceId && attendanceStatus) {
+    statements.push(db.prepare(
+      "UPDATE attendance SET bkp_sync_status = ? WHERE id = ? AND EXISTS (" +
+      "SELECT 1 FROM sync_outbox WHERE id = ? AND status = 'PROCESSING' AND locked_at = ?)"
+    ).bind(attendanceStatus, attendanceId, job.id, lease));
+  }
+  statements.push(db.prepare(
     "UPDATE sync_outbox SET status = ?, next_attempt_at = ?, last_error = ?, " +
-    "completed_at = ?, locked_at = NULL WHERE id = ? AND status = 'PROCESSING' AND locked_at = ?"
-  ).bind(status, nextAttempt, errorText || null, completedAt || null, job.id, lease).run();
+    "completed_at = ?, locked_at = NULL, lease_expires_at = NULL WHERE id = ? AND status = 'PROCESSING' AND locked_at = ?"
+  ).bind(status, nextAttempt, errorText || null, completedAt || null, job.id, lease));
+  await db.batch(statements);
 }
 
 async function processJob(env, job) {
@@ -64,17 +76,18 @@ async function processJob(env, job) {
   const lease = crypto.randomUUID();
   const now = new Date().toISOString();
   const claimed = await db.prepare(
-    "UPDATE sync_outbox SET status = 'PROCESSING', attempts = attempts + 1, locked_at = ? " +
+    "UPDATE sync_outbox SET status = 'PROCESSING', attempts = attempts + 1, locked_at = ?, lease_expires_at = ? " +
     "WHERE id = ? AND status IN ('PENDING','RETRY') AND next_attempt_at <= ?"
-  ).bind(lease, job.id, now).run();
+  ).bind(lease, addMinutes(now, 2), job.id, now).run();
   if (Number(claimed.meta && claimed.meta.changes || 0) !== 1) return "SKIPPED";
 
   const current = await db.prepare("SELECT * FROM sync_outbox WHERE id = ?").bind(job.id).first();
   if (!current || current.status !== "PROCESSING" || current.locked_at !== lease) return "SKIPPED";
   const attempt = Number(current.attempts || 1);
 
+  let payload;
   try {
-    const payload = JSON.parse(current.payload_json || "{}");
+    payload = JSON.parse(current.payload_json || "{}");
     const finished = new Date().toISOString();
 
     if (current.event_type === "SESSION_OPEN" || current.event_type === "SESSION_CLOSE") {
@@ -94,39 +107,39 @@ async function processJob(env, job) {
     const result = await callAppsScriptBridge(env, payload);
     const bkpStatus = String(result.bkpStatus || "PENDING_AUTO_SYNC").toUpperCase();
     if (bkpStatus === "SYNCED_AUTO" || bkpStatus === "ALREADY_MATCHED") {
-      await updateJob(db, current, lease, "SYNCED", finished, result.message || null, finished);
-      await db.prepare(
-        "UPDATE attendance SET bkp_sync_status = 'SYNCED_AUTO' WHERE id = ?"
-      ).bind(payload.attendanceId).run();
+      await updateJob(db, current, lease, "SYNCED", finished, null, finished, payload.attendanceId, "SYNCED_AUTO");
       return "SYNCED";
     }
 
     if (bkpStatus === "CONFLICT" || bkpStatus === "QUARANTINED_V9" || bkpStatus === "DRY_RUN" || bkpStatus === "SKIPPED") {
-      await updateJob(db, current, lease, "REVIEW", finished, result.message || bkpStatus, null);
-      await db.prepare(
-        "UPDATE attendance SET bkp_sync_status = ? WHERE id = ?"
-      ).bind(bkpStatus === "CONFLICT" ? "CONFLICT" : "REVIEW", payload.attendanceId).run();
+      await updateJob(db, current, lease, "REVIEW", finished, result.message || bkpStatus, null,
+        payload.attendanceId, bkpStatus === "CONFLICT" ? "CONFLICT" : "REVIEW");
       return "REVIEW";
     }
 
     const delayMinutes = Math.min(30, Math.max(1, Math.pow(2, Math.min(attempt, 5))));
     const retryAt = new Date(Date.now() + delayMinutes * 60000).toISOString();
     await updateJob(db, current, lease, attempt >= 12 ? "DEAD" : "RETRY", retryAt,
-      result.message || "BKP sync is still pending.", null);
+      result.message || "BKP sync is still pending.", null, payload.attendanceId, attempt >= 12 ? "SYNC_ERROR" : null);
     return attempt >= 12 ? "DEAD" : "RETRY";
   } catch (error) {
     const message = String(error && error.message ? error.message : "Unknown sync error").slice(0, 500);
     const delayMinutes = Math.min(30, Math.max(1, Math.pow(2, Math.min(attempt, 5))));
     const retryAt = new Date(Date.now() + delayMinutes * 60000).toISOString();
     const status = attempt >= 12 ? "DEAD" : "RETRY";
-    await updateJob(db, current, lease, status, retryAt, message, null);
+    await updateJob(db, current, lease, status, retryAt, message, null, payload?.attendanceId, status === "DEAD" ? "SYNC_ERROR" : null);
     return status;
   }
 }
 
-async function processQueue(env) {
+export async function processQueue(env) {
   const db = env.DB;
   const now = new Date().toISOString();
+  await db.prepare(
+    "UPDATE sync_outbox SET status = 'RETRY', locked_at = NULL, lease_expires_at = NULL, " +
+    "last_error = 'Worker lease expired' WHERE status = 'PROCESSING' AND " +
+    "(lease_expires_at IS NULL OR lease_expires_at <= ?)"
+  ).bind(now).run();
   const ready = await db.prepare(
     "SELECT id, event_type FROM sync_outbox WHERE status IN ('PENDING','RETRY') " +
     "AND next_attempt_at <= ? ORDER BY created_at LIMIT 5"
@@ -158,6 +171,8 @@ export default {
     return new Response("Not found", { status: 404 });
   },
   async scheduled(controller, env, ctx) {
+    if (env.APP_ENV !== "production") return;
     ctx.waitUntil(processQueue(env));
+    ctx.waitUntil(recordNonCheckinAlerts(env.DB, new Date(controller.scheduledTime)));
   }
 };

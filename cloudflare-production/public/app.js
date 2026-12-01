@@ -1,6 +1,9 @@
 const API = "/api/v1";
 const $ = id => document.getElementById(id);
-let token = localStorage.getItem("sakms_device_token_v1") || "";
+const tokenKey = "sakms_device_token_v1";
+let token = "";
+try { token = localStorage.getItem(tokenKey) || sessionStorage.getItem(tokenKey) || ""; } catch {}
+
 let challengeId = "";
 let busy = false;
 
@@ -13,7 +16,8 @@ async function api(path, options = {}) {
     headers,
     body: options.body ? JSON.stringify(options.body) : undefined,
     cache: "no-store",
-    credentials: "same-origin"
+    credentials: "same-origin",
+    signal: AbortSignal.timeout(25000)
   });
   $("latency").textContent = Math.round(performance.now() - started) + " ms";
   const data = await response.json().catch(() => ({}));
@@ -113,10 +117,12 @@ async function verifyOtp() {
   try {
     const data = await api("/auth/verify-otp", {
       method: "POST",
-      body: { matric, email, otp }
+      body: { matric, email, otp, challengeId }
     });
     token = data.deviceToken;
-    localStorage.setItem("sakms_device_token_v1", token);
+    try { localStorage.setItem(tokenKey, token); } catch {
+      try { sessionStorage.setItem(tokenKey, token); } catch {}
+    }
     challengeId = "";
     await loadStudent();
     message(data.message, "success");
@@ -142,6 +148,7 @@ async function loadStudent() {
   $("registerCard").hidden = true;
   $("receiptPanel").hidden = true;
   $("studentPanel").hidden = false;
+  $("historyPanel").hidden = false;
   await loadSessions();
 }
 
@@ -314,7 +321,10 @@ function showReceipt(data) {
 }
 
 function signOut() {
-  localStorage.removeItem("sakms_device_token_v1");
+  try { localStorage.removeItem(tokenKey); } catch {}
+  try { sessionStorage.removeItem(tokenKey); } catch {}
+  $("historyPanel").hidden = true;
+  $("historyRecords").replaceChildren();
   token = "";
   challengeId = "";
   $("studentPanel").hidden = true;
@@ -331,19 +341,50 @@ async function initialise() {
     try {
       await loadStudent();
     } catch (error) {
-      signOut();
-      message("Sesi peranti tidak sah. Sila daftar atau sahkan semula e-mel anda.", "error");
+      if (error.status === 401) signOut();
+      message(error.message, "error");
     }
   }
 }
 
 $("requestOtpForm").addEventListener("submit", requestOtp);
 $("verifyOtpButton").addEventListener("click", verifyOtp);
-$("signOutButton").addEventListener("click", signOut);
+$("signOutButton").addEventListener("click", async () => {
+  const button = $("signOutButton");
+  setBusy(button, true);
+  try {
+    await api("/auth/revoke-device", { method: "POST" });
+    signOut();
+  } catch (error) {
+    if (error.status === 401) signOut();
+    else {
+      const feedback = $("historyRecords");
+      feedback.textContent = error.message;
+    }
+  } finally {
+    setBusy(button, false);
+  }
+});
+$("historyButton").addEventListener("click", async () => {
+  const list = $("historyRecords");
+  try {
+    const { records } = await api("/attendance/history");
+    list.replaceChildren(...records.map(row => {
+      const item = document.createElement("li");
+      item.textContent = [row.session_date, row.class_code, row.session_type, row.status, row.bkp_sync_status]
+        .filter(Boolean).join(" · ");
+      return item;
+    }));
+    if (!records.length) list.textContent = "Tiada rekod.";
+  } catch (error) {
+    list.textContent = error.message;
+  }
+});
 $("refreshButton").addEventListener("click", loadSessions);
 $("backButton").addEventListener("click", () => {
   $("receiptPanel").hidden = true;
   $("studentPanel").hidden = false;
+  $("historyPanel").hidden = false;
   loadSessions();
 });
 

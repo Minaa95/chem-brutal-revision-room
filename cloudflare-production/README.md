@@ -22,6 +22,28 @@ This folder is a separate production-track application. It does not replace or m
 - D1 attendance plus a durable BKP outbox.
 - Scheduled Worker that sends approved attendance to the existing V11 Apps Script BKP resolver. Existing non-empty BKP marks remain protected by the V11 conflict checks.
 
+## Local development and verification
+
+Use Node 24 and Python 3. From `cloudflare-production/`:
+
+```bash
+npm test
+npm install
+SAKMS_TEST_D1=1 npm test
+npx wrangler d1 migrations apply DB --local --persist-to .wrangler/state
+npx wrangler pages dev public --persist-to .wrangler/state
+```
+
+The automated scenario seeds an in-memory SQLite database with synthetic MS and MK students. It drives the real Pages handler and Worker code with synthetic Apps Script responses and a test-signed Cloudflare Access token. The local Pages command serves the UI and health endpoint. Registration and admin functions also require the configured integration bindings. The test supplies those bindings without contacting live services.
+
+The scheduled Worker creates one lecturer dashboard alert per enrolled student who has no approved check-in by 30 minutes after the session starts, in Malaysia time. A late check-in remains visible alongside the alert. The Worker considers sessions from the preceding 24 hours to recover from short outages. Alert delivery is through the lecturer dashboard. The available legacy sources do not establish a separate notification channel.
+
+The lecturer dashboard also includes paged session, attendance, roster, audit and BKP-error reports and can mark an enrolled student present against a specific session with a required reason. This adds a missing present mark and preserves any existing D1 or BKP mark. V11 remains the source for roster, timetable and BKP mappings. Import is an atomic upsert. Send inactive records explicitly to deactivate them.
+
+## Deployment after approval
+
+Follow the configuration below only for an approved deployment. For the first pilot, use a dedicated Pages project, Worker, D1 database and synthetic Apps Script/Sheets fixtures. Use the actual V11 control spreadsheet and official BKP workbooks only under separate approval. Verify OTP delivery, identity ownership for unbound roster entries, real BKP conflict behavior, and V11 absence finalisation before activating the production integrations. On the deployed Worker enable the one-minute trigger. Both Pages and Worker must use the same database and schema revision.
+
 ## 1. Create a separate production D1 database
 
 From this folder:
@@ -86,14 +108,14 @@ Do not put any of these values in GitHub.
 
 ## 4. Configure Cloudflare Access for the lecturer dashboard
 
-Create a self-hosted Access application for the Pages hostname. Protect BOTH:
+Create a self-hosted Access application for the Pages hostname. Protect the dashboard and admin API paths:
 
-- `/admin.html`
+- `/admin` and `/admin.html`
 - `/api/v1/admin/*`
 
 Allow only the lecturer/admin email address(es) listed in `ADMIN_EMAILS`. The Pages API verifies the signed `CF-Access-Jwt-Assertion`; it does not trust a plain email header.
 
-The student portal at `/` remains available without Cloudflare Access.
+The student portal at `/` remains available without Cloudflare Access. The server-to-server roster importer uses `/api/v1/integrations/roster-sync` and its separate shared secret.
 
 ## 5. Add the two Apps Script bridge files
 
@@ -124,7 +146,7 @@ case 'cloudflareGetReplacementDatesV1':
 5. Save and deploy the existing Apps Script Web App as a new version. Keep its existing V11 access settings.
 6. Run `cloudflareRosterSyncV1()` once from the Apps Script editor and inspect the returned counts.
 
-The roster sync sends matric number, official name, active status, enrolments, timetable rules, BKP mapping metadata and the approved CONFIG values (semester boundaries, break dates, public holidays and geofence settings) directly from the private control spreadsheet to D1. It deliberately does NOT send claimed email addresses, device tokens, OTP records, attendance history or absence-document URLs.
+Roster sync sends official names and email bindings, matric numbers, active status, enrolments, timetable rules, BKP mapping metadata, approved CONFIG values and legacy device hashes with their active or revoked state directly from the private control spreadsheet to D1. Raw device tokens, OTP records, historical attendance and absence-document URLs stay in the legacy system.
 
 ## 6. Deploy the scheduled BKP sync Worker
 
@@ -178,9 +200,13 @@ Student:
 - `GET /api/v1/sessions`
 - `POST /api/v1/attendance/check-in`
 - `POST /api/v1/attendance/manual-request`
+- `GET /api/v1/attendance/history`
+- `POST /api/v1/auth/revoke-device`
 
 Lecturer (Cloudflare Access required):
 - `GET /api/v1/admin/overview`
+- `GET /api/v1/admin/report?report=attendance|alerts|sync|audit|sessions|roster`
+- `POST /api/v1/admin/attendance/mark-present`
 - `GET /api/v1/admin/classes`
 - `GET /api/v1/admin/replacement-dates?classCode=...&type=...`
 - `GET /api/v1/admin/roster?classCode=...&type=...`
@@ -191,6 +217,6 @@ Lecturer (Cloudflare Access required):
 - `POST /api/v1/admin/manual-review/decision`
 
 Roster import (shared-secret protected):
-- `POST /api/v1/admin/roster-sync`
+- `POST /api/v1/integrations/roster-sync`
 
 Manual Cloudflare sessions are also mirrored into the V11 `SESSIONS` tab with `RULE_ID=MANUAL`, `STATUS=MANUAL_OPEN` and `REPLACEMENT_FOR_DATES`. Closing a session mirrors `CLOSED_MANUAL`, preserving the existing absence-finalisation workflow. Migration `0003_device_source.sql` separates imported V11 device hashes from newly issued Cloudflare devices so roster refreshes can update legacy revocations without touching Cloudflare-issued devices.

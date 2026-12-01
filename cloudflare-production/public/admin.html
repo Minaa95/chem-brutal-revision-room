@@ -51,6 +51,41 @@
       <p class="muted">Semak permintaan pelajar sebelum meluluskan kehadiran.</p>
       <div id="pendingReviews" class="admin-list"><div class="empty">Memuatkan...</div></div>
     </section>
+    <section class="panel">
+      <h2>Laporan dan amaran</h2>
+      <label for="reportType">Laporan</label>
+      <select id="reportType" class="field">
+        <option value="alerts">Belum daftar hadir selepas 30 minit</option>
+        <option value="attendance">Rekod kehadiran</option>
+        <option value="sessions">Rekod sesi</option>
+        <option value="roster">Senarai pelajar</option>
+        <option value="sync">Ralat penyegerakan BKP</option>
+        <option value="audit">Log audit</option>
+      </select>
+      <label for="reportDate">Tarikh sesi (pilihan)</label>
+      <input id="reportDate" class="field" type="date">
+      <button id="reportLoad" class="btn light small" type="button">Muat laporan</button>
+      <button id="reportPrev" class="btn light small" type="button" disabled>Sebelumnya</button>
+      <button id="reportNext" class="btn light small" type="button" disabled>Seterusnya</button>
+      <div class="report-scroll" tabindex="0" aria-label="Jadual laporan">
+        <table id="reportTable"></table>
+      </div>
+      <p id="reportMessage" role="status"></p>
+    </section>
+
+    <section class="panel">
+      <h2>Rekod kehadiran secara manual</h2>
+      <form id="overrideForm">
+        <label for="overrideSession">ID sesi</label>
+        <input id="overrideSession" class="field" required>
+        <label for="overrideMatric">Nombor matrik</label>
+        <input id="overrideMatric" class="field" required>
+        <label for="overrideNote">Sebab</label>
+        <input id="overrideNote" class="field" maxlength="500" required>
+        <button class="btn primary" type="submit">Rekod hadir</button>
+        <p id="overrideMessage" role="status"></p>
+      </form>
+    </section>
     <footer><span>SMART ATTENDANCE KMS · Lecturer dashboard</span><span>Cloudflare production build · 1.0</span></footer>
   </main>
 </body>

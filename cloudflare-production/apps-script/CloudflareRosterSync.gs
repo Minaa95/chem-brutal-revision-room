@@ -113,7 +113,7 @@ function cloudflareRosterSyncV1() {
     };
   }).filter(function(d) {
     return !!studentByMatric[d.matric] && /^[A-Za-z0-9+/]{43}=$/.test(d.tokenHash) &&
-      /^M[SK]\\d{6,}$/.test(d.matric) && d.email;
+      /^M[SK]\d{6,}$/.test(d.matric) && d.email;
   });
 
   var enrolRows = tabRows('STUDENT_ENROLMENTS');
@@ -173,7 +173,7 @@ function cloudflareRosterSyncV1() {
     devices: devices
   };
 
-  var response = UrlFetchApp.fetch(baseUrl + '/api/v1/admin/roster-sync', {
+  var response = UrlFetchApp.fetch(baseUrl + '/api/v1/integrations/roster-sync', {
     method: 'post',
     contentType: 'application/json',
     headers: { 'x-roster-sync-secret': secret },
