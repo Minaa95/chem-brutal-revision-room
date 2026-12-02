@@ -104,6 +104,7 @@ test("synthetic roster, OTP, device, check-in, BKP retry, alerts, history and le
 
   const first = "MK900001";
   const second = "MS900002";
+  const third = "MS900003";
   const now = new Date();
   const date = malaysiaDate(now);
   const sessionId = "SYNTHETIC|DEMO|"+date;
@@ -112,18 +113,23 @@ test("synthetic roster, OTP, device, check-in, BKP retry, alerts, history and le
   const roster = {
     students: [
       { matric: first, fullName: "Synthetic MK" },
-      { matric: second, fullName: "Synthetic MS", email: "ms@example.test" }
+      { matric: second, fullName: "Synthetic MS", email: "ms@example.test" },
+      { matric: third, fullName: "Synthetic MS in second tutorial group" }
     ],
     enrolments: [
       ...[first, second].map(matric => ({ matric, classCode: "DEMO", sessionType: "PRACTICAL" })),
       { matric: second, classCode: "DEMO", sessionType: "TUTORIAL" },
-      { matric: first, classCode: "DEMO", sessionType: "LECTURE" }
+      { matric: first, classCode: "DEMO", sessionType: "LECTURE" },
+      { matric: third, classCode: "DEMO2", sessionType: "LECTURE" }
     ],
     sessionRules: [{
       ruleId: "SYNTHETIC", classCode: "DEMO", sessionType: "PRACTICAL",
       weekday: malaysiaWeekday(now), startTime: "10:00", endTime: "11:00", openMinBefore: 0
     }, {
       ruleId: "LECTURE", classCode: "DEMO", sessionType: "LECTURE",
+      weekday: malaysiaWeekday(now), startTime: "09:00", endTime: "11:00"
+    }, {
+      ruleId: "LECTURE-2", classCode: "DEMO2", sessionType: "LECTURE",
       weekday: malaysiaWeekday(now), startTime: "09:00", endTime: "11:00"
     }],
     bkpMappings: [{ classCode: "DEMO", workbookId: "synthetic", sourceTab: "demo" }],
@@ -145,9 +151,14 @@ test("synthetic roster, OTP, device, check-in, BKP retry, alerts, history and le
   assert.deepEqual(marks.map(x => x.status).sort(), ["ALREADY_RECORDED", "RECORDED"]);
   assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM sync_outbox").first()).n, 1);
   const lectureSummary = await call("/admin/attendance-summary?type=LECTURE&date=" + date, null, admin);
-  assert.equal(lectureSummary.totals.total, 1);
+  assert.equal(lectureSummary.totals.total, 2);
+  assert.equal(lectureSummary.classes.length, 2);
   assert.equal(lectureSummary.classes[0].classCode, "DEMO");
   assert.equal(lectureSummary.classes[0].notRecorded, 1);
+  assert.equal(lectureSummary.classes[1].classCode, "DEMO2");
+  const lectureClassSummary = await call("/admin/attendance-summary?type=LECTURE&date=" + date + "&classCode=DEMO2", null, admin);
+  assert.equal(lectureClassSummary.totals.total, 1);
+  assert.equal(lectureClassSummary.classes[0].students[0].matric, third);
   const practicalSummary = await call("/admin/attendance-summary?type=PRACTICAL&date=" + date + "&classCode=DEMO", null, admin);
   assert.equal(practicalSummary.totals.present, 1);
   assert.equal(practicalSummary.classes[0].students[0].status, "PRESENT");
