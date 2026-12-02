@@ -1097,6 +1097,170 @@ async function studentRecords(request, env, db, requestId, path, method) {
   return json({ ok: true, records: rows.results }, 200, requestId);
 }
 
+async function adminAttendanceSummary(request, db, requestId) {
+  const params = new URL(request.url).searchParams;
+  const type = String(params.get("type") || "LECTURE").trim().toUpperCase();
+  const date = String(params.get("date") || malaysiaDate(new Date())).trim();
+  const classCode = String(params.get("classCode") || "").trim().toUpperCase();
+
+  if (!["LECTURE", "TUTORIAL", "PRACTICAL"].includes(type) ||
+      !/^\\d{4}-\\d{2}-\\d{2}$/.test(date)) {
+    return fail("Jenis sesi atau tarikh tidak sah.", 400, requestId, "INVALID_ATTENDANCE_FILTER");
+  }
+  const dateObject = new Date(date + "T12:00:00+08:00");
+  if (!Number.isFinite(dateObject.getTime()) || malaysiaDate(dateObject) !== date) {
+    return fail("Tarikh tidak sah.", 400, requestId, "INVALID_ATTENDANCE_DATE");
+  }
+  if (type !== "LECTURE" && !classCode) {
+    return fail("Pilih kelas untuk melihat kehadiran tutorial atau amali.", 400, requestId, "CLASS_REQUIRED");
+  }
+  if (classCode) {
+    const enrolled = await db.prepare(
+      "SELECT 1 AS ok FROM enrolments WHERE class_code = ? AND session_type = ? AND active = 1 LIMIT 1"
+    ).bind(classCode, type).first();
+    if (!enrolled) return fail("Kelas tidak ditemui dalam enrolmen aktif.", 404, requestId, "CLASS_NOT_FOUND");
+  }
+
+  const sessionMap = new Map();
+  const appConfig = await getAppConfig(db);
+  if (isTeachingDateAllowed(date, appConfig)) {
+    const weekday = malaysiaWeekday(dateObject);
+    const rules = await db.prepare(
+      "SELECT * FROM session_rules WHERE active = 1 AND session_type = ? AND weekday = ? " +
+      "AND (valid_from IS NULL OR valid_from <= ?) AND (valid_until IS NULL OR valid_until >= ?) " +
+      "ORDER BY class_code, start_time"
+    ).bind(type, weekday, date, date).all();
+    for (const rule of rules.results || []) {
+      const session = scheduledSession(rule, date);
+      sessionMap.set(session.id, session);
+    }
+  }
+
+  const stored = await db.prepare(
+    "SELECT id, rule_id, class_code, session_type, session_date, starts_at, ends_at, close_at, " +
+    "status, is_manual, notes FROM sessions WHERE session_date = ? AND session_type = ? AND status <> 'CANCELLED'"
+  ).bind(date, type).all();
+  for (const session of stored.results || []) sessionMap.set(session.id, session);
+
+  const sessions = [...sessionMap.values()].filter(session =>
+    !classCode || String(session.class_code).toUpperCase() === classCode
+  );
+  const byClass = new Map();
+  for (const session of sessions) {
+    const code = String(session.class_code || "").trim().toUpperCase();
+    if (!code) continue;
+    if (!byClass.has(code)) byClass.set(code, []);
+    byClass.get(code).push(session);
+  }
+
+  if (!byClass.size) {
+    return json({
+      ok: true, date, sessionType: type, mode: type === "LECTURE" && !classCode ? "OVERALL" : "CLASS",
+      totals: { total: 0, present: 0, pending: 0, absent: 0, notRecorded: 0, attendanceRate: 0 },
+      classes: [], message: "Tiada sesi dijadualkan untuk pilihan ini."
+    }, 200, requestId);
+  }
+
+  const rosterRows = await db.prepare(
+    "SELECT e.class_code AS classCode, s.matric, s.full_name AS fullName " +
+    "FROM enrolments e JOIN students s ON s.matric = e.matric " +
+    "WHERE e.session_type = ? AND e.active = 1 AND s.active = 1 " +
+    "ORDER BY e.class_code, s.full_name"
+  ).bind(type).all();
+
+  const sessionIds = sessions.map(session => String(session.id));
+  const placeholders = sessionIds.map(() => "?").join(",");
+  const attendanceRows = await db.prepare(
+    "SELECT session_id, class_code, matric, status, checked_in_at, bkp_sync_status " +
+    "FROM attendance WHERE session_id IN (" + placeholders + ")"
+  ).bind(...sessionIds).all();
+  const reviewRows = await db.prepare(
+    "SELECT session_id, class_code, matric, decision, requested_at " +
+    "FROM manual_review WHERE decision = 'PENDING' AND session_id IN (" + placeholders + ")"
+  ).bind(...sessionIds).all();
+
+  const statusByStudent = new Map();
+  const statusRank = status => ["APPROVED_GPS", "APPROVED_MANUAL"].includes(status) ? 3 :
+    ["PENDING_MANUAL", "PENDING"].includes(status) ? 2 : 0;
+  function saveStatus(classValue, matricValue, status, checkedInAt, bkpSyncStatus) {
+    const key = String(classValue || "").toUpperCase() + "|" + String(matricValue || "").toUpperCase();
+    const previous = statusByStudent.get(key);
+    if (!previous || statusRank(status) > statusRank(previous.attendanceStatus)) {
+      statusByStudent.set(key, { attendanceStatus: status, checkedInAt: checkedInAt || null, bkpSyncStatus: bkpSyncStatus || null });
+    }
+  }
+  for (const row of attendanceRows.results || []) {
+    saveStatus(row.class_code, row.matric, row.status, row.checked_in_at, row.bkp_sync_status);
+  }
+  for (const row of reviewRows.results || []) {
+    saveStatus(row.class_code, row.matric, "PENDING", row.requested_at, null);
+  }
+
+  const now = Date.now();
+  const classes = [];
+  const overallStudents = new Map();
+  for (const [code, classSessions] of byClass.entries()) {
+    const roster = (rosterRows.results || []).filter(row => String(row.classCode).toUpperCase() === code);
+    const isFinished = classSessions.every(session =>
+      ["CLOSED", "FINALIZED"].includes(String(session.status || "").toUpperCase()) ||
+      (Number.isFinite(Date.parse(session.close_at || session.ends_at || "")) &&
+       Date.parse(session.close_at || session.ends_at) <= now)
+    );
+    const hasStarted = classSessions.some(session =>
+      Number.isFinite(Date.parse(session.starts_at || "")) && Date.parse(session.starts_at) <= now
+    );
+    const students = roster.map(student => {
+      const record = statusByStudent.get(code + "|" + String(student.matric).toUpperCase()) || {};
+      const attendanceStatus = record.attendanceStatus || "";
+      const present = ["APPROVED_GPS", "APPROVED_MANUAL"].includes(attendanceStatus);
+      const pending = ["PENDING_MANUAL", "PENDING"].includes(attendanceStatus);
+      const status = present ? "PRESENT" : pending ? "PENDING" :
+        isFinished ? "ABSENT" : hasStarted ? "NOT_RECORDED" : "NOT_STARTED";
+      const output = {
+        matric: student.matric, fullName: student.fullName, status,
+        checkedInAt: record.checkedInAt || null, bkpSyncStatus: record.bkpSyncStatus || null
+      };
+      const previous = overallStudents.get(student.matric);
+      const rank = value => value === "PRESENT" ? 4 : value === "PENDING" ? 3 :
+        value === "ABSENT" ? 2 : value === "NOT_RECORDED" ? 1 : 0;
+      if (!previous || rank(status) > rank(previous.status)) overallStudents.set(student.matric, output);
+      return output;
+    });
+    const present = students.filter(student => student.status === "PRESENT").length;
+    const pending = students.filter(student => student.status === "PENDING").length;
+    const absent = students.filter(student => student.status === "ABSENT").length;
+    const notRecorded = students.filter(student => ["NOT_RECORDED", "NOT_STARTED"].includes(student.status)).length;
+    const total = students.length;
+    const starts = classSessions.map(session => session.starts_at).filter(Boolean).sort();
+    const ends = classSessions.map(session => session.ends_at).filter(Boolean).sort();
+    classes.push({
+      classCode: code, total, present, pending, absent, notRecorded,
+      attendanceRate: total ? Math.round(present / total * 1000) / 10 : 0,
+      isFinished, hasStarted, sessionCount: classSessions.length,
+      startsAt: starts[0] || null, endsAt: ends[ends.length - 1] || null,
+      students: classCode ? students : undefined
+    });
+  }
+  classes.sort((a, b) => a.classCode.localeCompare(b.classCode));
+
+  const unique = [...overallStudents.values()];
+  const total = unique.length;
+  const present = unique.filter(student => student.status === "PRESENT").length;
+  const pending = unique.filter(student => student.status === "PENDING").length;
+  const absent = unique.filter(student => student.status === "ABSENT").length;
+  const notRecorded = unique.filter(student => ["NOT_RECORDED", "NOT_STARTED"].includes(student.status)).length;
+  return json({
+    ok: true, date, sessionType: type,
+    mode: type === "LECTURE" && !classCode ? "OVERALL" : "CLASS",
+    totals: {
+      total, present, pending, absent, notRecorded,
+      attendanceRate: total ? Math.round(present / total * 1000) / 10 : 0
+    },
+    classes,
+    message: ""
+  }, 200, requestId);
+}
+
 const REPORT_QUERIES = {
   attendance: "SELECT a.session_id, s.session_date, a.class_code, a.session_type, a.matric, a.full_name, a.status, a.checked_in_at, a.bkp_sync_status " +
     "FROM attendance a JOIN sessions s ON s.id = a.session_id WHERE (? = '' OR s.session_date = ?) " +
@@ -1229,6 +1393,7 @@ export async function onRequest(context) {
         const message = error && error.message ? error.message : "ADMIN_ACCESS_REQUIRED";
         return fail("Akses pentadbir tidak dibenarkan atau belum dikonfigurasi.", 403, requestId, message);
       }
+      if (method === "GET" && path === "/admin/attendance-summary") return await adminAttendanceSummary(request, db, requestId);
       if (method === "GET" && path === "/admin/report") return await adminReport(request, db, requestId);
       if (method === "POST" && path === "/admin/attendance/mark-present") return await adminMarkPresent(request, db, requestId, adminEmail);
       if (method === "GET" && path === "/admin/overview") return await adminOverview(db, requestId, adminEmail);
