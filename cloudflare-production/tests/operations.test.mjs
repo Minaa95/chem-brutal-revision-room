@@ -144,6 +144,13 @@ test("synthetic roster, OTP, device, check-in, BKP retry, alerts, history and le
   const marks = await Promise.all([call("/attendance/check-in", checkIn, student), call("/attendance/check-in", checkIn, student)]);
   assert.deepEqual(marks.map(x => x.status).sort(), ["ALREADY_RECORDED", "RECORDED"]);
   assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM sync_outbox").first()).n, 1);
+  const lectureSummary = await call("/admin/attendance-summary?type=LECTURE&date=" + date, null, admin);
+  assert.equal(lectureSummary.totals.total, 1);
+  assert.equal(lectureSummary.classes[0].classCode, "DEMO");
+  assert.equal(lectureSummary.classes[0].notRecorded, 1);
+  const practicalSummary = await call("/admin/attendance-summary?type=PRACTICAL&date=" + date + "&classCode=DEMO", null, admin);
+  assert.equal(practicalSummary.totals.present, 1);
+  assert.equal(practicalSummary.classes[0].students[0].status, "PRESENT");
   assert.equal((await processQueue(env)).retry, 1);
   assert.equal((await call("/admin/report?report=sync", null, admin)).records[0].attempts, 1);
   await db.prepare("UPDATE sync_outbox SET status='PROCESSING', lease_expires_at='2000-01-01', next_attempt_at='2000-01-01'").run();
@@ -170,6 +177,10 @@ test("synthetic roster, OTP, device, check-in, BKP retry, alerts, history and le
   assert.equal(review.status, "PENDING_MANUAL");
   const decision = await call("/admin/manual-review/decision", { requestId: review.requestId, decision: "APPROVED" }, admin);
   assert.equal(decision.ok, true);
+  const tutorialSummary = await call("/admin/attendance-summary?type=TUTORIAL&date=" + date + "&classCode=DEMO", null, admin);
+  assert.equal(tutorialSummary.totals.total, 1);
+  assert.equal(tutorialSummary.totals.present, 1);
+  assert.equal(tutorialSummary.classes[0].students[0].status, "PRESENT");
   assert.equal((await call("/admin/sessions/close", { sessionId: tutorialId }, admin)).ok, true);
   assert.equal((await call("/attendance/check-in", { sessionId: tutorialId }, legacy)).status, "ALREADY_RECORDED");
   assert.equal((await call("/admin/sessions/open", null, admin)).sessions.length, 0);
