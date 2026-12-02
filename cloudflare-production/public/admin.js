@@ -396,7 +396,7 @@ async function loadReviews() {
     title.textContent = request.full_name + " · " + request.matric;
     const detail = document.createElement("p");
     detail.textContent = request.class_code + " · " + sessionTypeName(request.session_type) + " · " + request.session_date + " · " + fmt(request.requested_at) +
-      "\\nSebab: " + (request.reason || "—") + " · GPS: " + (request.gps_status || "—") +
+      "\nSebab: " + (request.reason || "—") + " · GPS: " + (request.gps_status || "—") +
       " · Ketepatan: " + (request.gps_accuracy_m ?? "—") + " m · Jarak: " + (request.gps_distance_m ?? "—") + " m";
     main.append(title, detail);
     const actions = document.createElement("div");
