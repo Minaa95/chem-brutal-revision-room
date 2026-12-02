@@ -205,6 +205,7 @@ Student:
 
 Lecturer (Cloudflare Access required):
 - `GET /api/v1/admin/overview`
+- `GET /api/v1/admin/attendance-summary?type=LECTURE|TUTORIAL|PRACTICAL&date=YYYY-MM-DD&classCode=...` (lecture overall or by tutorial class; tutorial/practical by class)
 - `GET /api/v1/admin/report?report=attendance|alerts|sync|audit|sessions|roster`
 - `POST /api/v1/admin/attendance/mark-present`
 - `GET /api/v1/admin/classes`
