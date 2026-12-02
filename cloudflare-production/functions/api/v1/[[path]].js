@@ -1104,7 +1104,7 @@ async function adminAttendanceSummary(request, db, requestId) {
   const classCode = String(params.get("classCode") || "").trim().toUpperCase();
 
   if (!["LECTURE", "TUTORIAL", "PRACTICAL"].includes(type) ||
-      !/^\\d{4}-\\d{2}-\\d{2}$/.test(date)) {
+      !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
     return fail("Jenis sesi atau tarikh tidak sah.", 400, requestId, "INVALID_ATTENDANCE_FILTER");
   }
   const dateObject = new Date(date + "T12:00:00+08:00");
