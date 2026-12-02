@@ -4,89 +4,234 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
-  <title>SMART ATTENDANCE KMS · Lecturer</title>
+  <meta name="theme-color" content="#12364b">
+  <title>SMART ATTENDANCE KMS · Lecturer Control Centre</title>
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/admin.css">
   <script src="/admin.js" defer></script>
 </head>
-<body>
-  <header class="topbar">
-    <div class="brand">KMS</div>
-    <div class="brand-copy">
-      <div class="eyebrow">SMART ATTENDANCE KMS</div>
-      <h1>LECTURER DASHBOARD</h1>
-      <p>Pengurusan sesi dan semakan kehadiran.</p>
+<body class="admin-body">
+  <header class="admin-topbar">
+    <a class="admin-brand" href="#overview" aria-label="SMART ATTENDANCE KMS">
+      <span class="brand-mark">KMS</span>
+      <span class="brand-copy">
+        <span class="eyebrow">KOLEJ MATRIKULASI SELANGOR</span>
+        <strong>SMART ATTENDANCE KMS</strong>
+        <small>LECTURER CONTROL CENTRE</small>
+      </span>
+    </a>
+    <div class="topbar-actions">
+      <span class="live-pill"><span class="live-dot"></span> LIVE SYSTEM</span>
+      <a class="student-link" href="/">Portal pelajar <span aria-hidden="true">↗</span></a>
     </div>
-    <a class="admin-link" href="/">Student portal</a>
   </header>
-  <main class="shell admin-shell">
-    <section class="system-strip"><span id="adminDot" class="dot"></span><span id="adminStatus">Memeriksa akses pentadbir...</span><span class="strip-spacer"></span><button id="refreshAdmin" class="btn light small" type="button">Refresh</button></section>
-    <section class="metric-row">
-      <article class="metric"><span>Pelajar aktif</span><strong id="mStudents">—</strong></article>
-      <article class="metric"><span>Enrolmen</span><strong id="mEnrolments">—</strong></article>
-      <article class="metric"><span>Rekod kehadiran</span><strong id="mAttendance">—</strong></article>
-      <article class="metric"><span>Semakan manual</span><strong id="mManual">—</strong></article>
-      <article class="metric"><span>BKP menunggu</span><strong id="mBkp">—</strong></article>
-    </section>
 
-    <section class="panel">
-      <div class="eyebrow">SESI GANTIAN</div>
-      <h2>Buka sesi manual</h2>
-      <p class="muted">Pilih kelas dan tarikh kelas asal yang perlu dipadankan pada BKP.</p>
-      <div class="admin-form">
-        <div><label for="classSelect">Kelas</label><select id="classSelect" class="field"></select></div>
-        <div><label for="typeSelect">Jenis sesi</label><select id="typeSelect" class="field"><option value="LECTURE">Kuliah</option><option value="TUTORIAL">Tutorial</option><option value="PRACTICAL">Amali</option></select></div>
-        <div><label for="duration">Tempoh</label><select id="duration" class="field"><option value="60">60 minit</option><option value="90">90 minit</option><option value="120">120 minit</option><option value="150">150 minit</option><option value="180">180 minit</option><option value="30">30 minit</option></select></div>
-        <div class="wide"><label for="replacementDate">Tarikh BKP asal</label><select id="replacementDate" class="field" multiple size="6"><option value="" disabled selected>Pilih satu atau lebih tarikh BKP asal</option></select><p class="muted">Pilih satu atau lebih tarikh BKP asal (maksimum 12).</p></div>
-        <div class="wide"><label for="sessionNotes">Catatan (pilihan)</label><input id="sessionNotes" class="field" maxlength="500" placeholder="Catatan kelas gantian"></div>
+  <div class="admin-layout">
+    <aside class="admin-sidebar" aria-label="Navigasi dashboard">
+      <div class="sidebar-label">PENGURUSAN</div>
+      <nav class="sidebar-nav">
+        <a class="nav-item active" href="#overview" data-nav="overview"><span class="nav-icon">▦</span><span>Ringkasan</span></a>
+        <a class="nav-item" href="#attendance" data-nav="attendance"><span class="nav-icon">◷</span><span>Analitik kehadiran</span></a>
+        <a class="nav-item" href="#sessions" data-nav="sessions"><span class="nav-icon">＋</span><span>Sesi gantian</span></a>
+        <a class="nav-item" href="#reviews" data-nav="reviews"><span class="nav-icon">✓</span><span>Semakan manual</span><span id="reviewNavCount" class="nav-count" hidden>0</span></a>
+        <a class="nav-item" href="#reports" data-nav="reports"><span class="nav-icon">▤</span><span>Laporan & amaran</span></a>
+        <a class="nav-item" href="#manual" data-nav="manual"><span class="nav-icon">✎</span><span>Rekod manual</span></a>
+      </nav>
+      <div class="sidebar-bottom">
+        <span id="adminDot" class="dot"></span>
+        <div><strong id="adminStatus">Memeriksa akses...</strong><small>Cloudflare production</small></div>
       </div>
-      <button id="openSessionButton" class="btn primary" type="button">Buka sesi sekarang</button>
-      <p id="openSessionMessage" class="admin-message"></p>
-      <div class="subsection"><h3>Sesi gantian yang sedang dibuka</h3><div id="openSessions" class="admin-list"><div class="empty">Memuatkan...</div></div></div>
-    </section>
+    </aside>
 
-    <section class="panel">
-      <div class="eyebrow">PENGESAHAN KEHADIRAN</div>
-      <h2>Permintaan semakan manual</h2>
-      <p class="muted">Semak permintaan pelajar sebelum meluluskan kehadiran.</p>
-      <div id="pendingReviews" class="admin-list"><div class="empty">Memuatkan...</div></div>
-    </section>
-    <section class="panel">
-      <h2>Laporan dan amaran</h2>
-      <label for="reportType">Laporan</label>
-      <select id="reportType" class="field">
-        <option value="alerts">Belum daftar hadir selepas 30 minit</option>
-        <option value="attendance">Rekod kehadiran</option>
-        <option value="sessions">Rekod sesi</option>
-        <option value="roster">Senarai pelajar</option>
-        <option value="sync">Ralat penyegerakan BKP</option>
-        <option value="audit">Log audit</option>
-      </select>
-      <label for="reportDate">Tarikh sesi (pilihan)</label>
-      <input id="reportDate" class="field" type="date">
-      <button id="reportLoad" class="btn light small" type="button">Muat laporan</button>
-      <button id="reportPrev" class="btn light small" type="button" disabled>Sebelumnya</button>
-      <button id="reportNext" class="btn light small" type="button" disabled>Seterusnya</button>
-      <div class="report-scroll" tabindex="0" aria-label="Jadual laporan">
-        <table id="reportTable"></table>
-      </div>
-      <p id="reportMessage" role="status"></p>
-    </section>
+    <main class="admin-main">
+      <section id="overview" class="page-section">
+        <div class="page-heading">
+          <div>
+            <div class="eyebrow">OVERVIEW</div>
+            <h1>Selamat datang, Madam J</h1>
+            <p>Pusat kawalan kehadiran pelajar KMS.</p>
+          </div>
+          <button id="refreshAdmin" class="btn light" type="button"><span aria-hidden="true">↻</span> Refresh data</button>
+        </div>
 
-    <section class="panel">
-      <h2>Rekod kehadiran secara manual</h2>
-      <form id="overrideForm">
-        <label for="overrideSession">ID sesi</label>
-        <input id="overrideSession" class="field" required>
-        <label for="overrideMatric">Nombor matrik</label>
-        <input id="overrideMatric" class="field" required>
-        <label for="overrideNote">Sebab</label>
-        <input id="overrideNote" class="field" maxlength="500" required>
-        <button class="btn primary" type="submit">Rekod hadir</button>
-        <p id="overrideMessage" role="status"></p>
-      </form>
-    </section>
-    <footer><span>SMART ATTENDANCE KMS · Lecturer dashboard</span><span>Cloudflare production build · 1.0</span></footer>
-  </main>
+        <div class="system-strip">
+          <span class="strip-status"><span id="overviewDot" class="dot"></span><span id="overviewStatus">Menyemak sambungan sistem...</span></span>
+          <span class="strip-spacer"></span>
+          <span id="lastUpdated" class="last-updated">Belum dikemas kini</span>
+        </div>
+
+        <div class="metric-row overview-metrics">
+          <article class="metric"><span>Pelajar aktif</span><strong id="mStudents">—</strong><small>Rekod pelajar aktif</small></article>
+          <article class="metric"><span>Enrolmen aktif</span><strong id="mEnrolments">—</strong><small>Ikut kelas dan jenis sesi</small></article>
+          <article class="metric"><span>Rekod kehadiran</span><strong id="mAttendance">—</strong><small>Jumlah rekod tersimpan</small></article>
+          <article class="metric"><span>Semakan manual</span><strong id="mManual">—</strong><small>Menunggu keputusan pensyarah</small></article>
+          <article class="metric"><span>BKP menunggu</span><strong id="mBkp">—</strong><small>Dalam barisan penyegerakan</small></article>
+        </div>
+
+        <div class="overview-grid">
+          <article class="welcome-card">
+            <div class="eyebrow">SMART ATTENDANCE · KMS</div>
+            <h2>Semua urusan kehadiran, di satu tempat.</h2>
+            <p>Pantau kuliah mengikut keseluruhan kumpulan atau kelas tutorial, semak kehadiran tutorial dan amali, serta pantau status penyegerakan BKP.</p>
+            <a class="btn primary" href="#attendance">Lihat analitik kehadiran <span aria-hidden="true">→</span></a>
+          </article>
+          <article class="quick-card">
+            <div class="eyebrow">AKSES PANTAS</div>
+            <h3>Pengurusan harian</h3>
+            <a href="#attendance"><span class="quick-icon">◷</span><span><strong>Analitik kehadiran</strong><small>Kuliah, tutorial dan amali</small></span><span class="quick-arrow">→</span></a>
+            <a href="#reviews"><span class="quick-icon">✓</span><span><strong>Semakan manual</strong><small>Permintaan pelajar yang tertunda</small></span><span class="quick-arrow">→</span></a>
+            <a href="#reports"><span class="quick-icon">▤</span><span><strong>Laporan dan amaran</strong><small>Rekod, BKP dan audit</small></span><span class="quick-arrow">→</span></a>
+          </article>
+        </div>
+      </section>
+
+      <section id="attendance" class="page-section">
+        <div class="page-heading section-page-heading">
+          <div>
+            <div class="eyebrow">ATTENDANCE ANALYTICS</div>
+            <h1>Analitik kehadiran</h1>
+            <p>Pantau kehadiran mengikut jenis sesi, tarikh dan kelas tutorial.</p>
+          </div>
+        </div>
+
+        <article class="panel analytics-panel">
+          <div class="analytics-toolbar">
+            <div class="filter-group">
+              <label>Jenis sesi</label>
+              <div class="segmented" role="group" aria-label="Jenis sesi">
+                <button type="button" class="segment active" data-attendance-type="LECTURE">Kuliah</button>
+                <button type="button" class="segment" data-attendance-type="TUTORIAL">Tutorial</button>
+                <button type="button" class="segment" data-attendance-type="PRACTICAL">Amali</button>
+              </div>
+            </div>
+            <div id="lectureViewGroup" class="filter-group">
+              <label>Paparan kuliah</label>
+              <div class="segmented" role="group" aria-label="Paparan kuliah">
+                <button type="button" class="segment active" data-lecture-view="OVERALL">Keseluruhan</button>
+                <button type="button" class="segment" data-lecture-view="CLASS">Ikut kelas tutorial</button>
+              </div>
+            </div>
+            <div class="filter-group date-filter">
+              <label for="attendanceDate">Tarikh sesi</label>
+              <input id="attendanceDate" class="field" type="date">
+            </div>
+            <div id="analyticsClassWrap" class="filter-group" hidden>
+              <label for="analyticsClassSelect">Kelas tutorial / amali</label>
+              <select id="analyticsClassSelect" class="field"></select>
+            </div>
+          </div>
+
+          <div class="analytics-heading">
+            <div>
+              <div class="eyebrow">RINGKASAN KEHADIRAN</div>
+              <h2 id="attendanceTitle">Kuliah · Keseluruhan</h2>
+              <p id="attendanceSubtitle" class="muted">Gabungan semua kumpulan tutorial yang mempunyai sesi kuliah pada tarikh dipilih.</p>
+            </div>
+            <span id="attendanceDateLabel" class="date-chip">—</span>
+          </div>
+
+          <div class="metric-row attendance-metrics">
+            <article class="metric"><span>Pelajar berdaftar</span><strong id="aTotal">—</strong><small>Dalam kumpulan dipilih</small></article>
+            <article class="metric"><span>Hadir</span><strong id="aPresent" class="metric-success">—</strong><small>Kehadiran diluluskan</small></article>
+            <article class="metric"><span>Semakan manual</span><strong id="aPending" class="metric-warning">—</strong><small>Menunggu pengesahan</small></article>
+            <article class="metric"><span id="aNotRecordedLabel">Belum hadir</span><strong id="aNotRecorded">—</strong><small id="aNotRecordedHint">Belum direkodkan</small></article>
+            <article class="metric"><span>Kadar kehadiran</span><strong id="aRate">—</strong><small>Daripada jumlah pelajar</small></article>
+          </div>
+
+          <div class="rate-panel">
+            <div class="rate-label"><strong>Kadar kehadiran</strong><span id="rateText">—</span></div>
+            <div class="rate-track"><div id="rateBar" class="rate-fill" style="width:0%"></div></div>
+            <p id="attendanceMessage" class="admin-message" role="status">Pilih tarikh untuk memuatkan analitik.</p>
+          </div>
+
+          <div id="attendanceClassBreakdown" class="analytics-result" hidden>
+            <div class="result-heading"><div><h3>Pecahan mengikut kelas tutorial</h3><p class="muted">Pilih kelas untuk melihat senarai pelajar dan status individu.</p></div><span id="classCountLabel" class="count-chip">0 kelas</span></div>
+            <div class="table-wrap">
+              <table id="classBreakdownTable" class="data-table">
+                <thead><tr><th>Kelas tutorial</th><th>Enrolmen</th><th>Hadir</th><th>Semakan</th><th>Belum hadir / tidak hadir</th><th>Kadar</th><th></th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="attendanceRoster" class="analytics-result" hidden>
+            <div class="result-heading"><div><h3 id="rosterTitle">Senarai pelajar</h3><p class="muted">Status kehadiran individu bagi kelas dan tarikh dipilih.</p></div><span id="rosterCountLabel" class="count-chip">0 pelajar</span></div>
+            <div class="table-wrap">
+              <table id="studentRosterTable" class="data-table">
+                <thead><tr><th>Nama pelajar</th><th>No. matrik</th><th>Status</th><th>Masa rekod</th><th>Status BKP</th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <section id="sessions" class="page-section">
+        <div class="page-heading section-page-heading">
+          <div><div class="eyebrow">SESSION MANAGEMENT</div><h1>Sesi gantian</h1><p>Buka dan urus sesi gantian yang perlu dipadankan dengan tarikh asal BKP.</p></div>
+        </div>
+        <div class="content-grid">
+          <article class="panel">
+            <div class="panel-title-row"><div><div class="eyebrow">SESI GANTIAN</div><h2>Buka sesi manual</h2><p class="muted">Pilih kelas dan tarikh kelas asal yang perlu dipadankan pada BKP.</p></div><span class="panel-icon">＋</span></div>
+            <div class="admin-form">
+              <div><label for="classSelect">Kelas</label><select id="classSelect" class="field"></select></div>
+              <div><label for="typeSelect">Jenis sesi</label><select id="typeSelect" class="field"><option value="LECTURE">Kuliah</option><option value="TUTORIAL">Tutorial</option><option value="PRACTICAL">Amali</option></select></div>
+              <div><label for="duration">Tempoh</label><select id="duration" class="field"><option value="60">60 minit</option><option value="90">90 minit</option><option value="120">120 minit</option><option value="150">150 minit</option><option value="180">180 minit</option><option value="30">30 minit</option></select></div>
+              <div class="wide"><label for="replacementDate">Tarikh BKP asal</label><select id="replacementDate" class="field" multiple size="6"><option value="" disabled selected>Pilih satu atau lebih tarikh BKP asal</option></select><p class="muted">Pilih satu atau lebih tarikh BKP asal (maksimum 12).</p></div>
+              <div class="wide"><label for="sessionNotes">Catatan (pilihan)</label><input id="sessionNotes" class="field" maxlength="500" placeholder="Catatan kelas gantian"></div>
+            </div>
+            <button id="openSessionButton" class="btn primary" type="button">Buka sesi sekarang</button>
+            <p id="openSessionMessage" class="admin-message" role="status"></p>
+          </article>
+          <article class="panel">
+            <div class="panel-title-row"><div><div class="eyebrow">ACTIVE SESSIONS</div><h2>Sesi gantian yang sedang dibuka</h2><p class="muted">Sesi manual yang masih aktif dan boleh ditutup.</p></div><span class="panel-icon">◷</span></div>
+            <div id="openSessions" class="admin-list"><div class="empty">Memuatkan...</div></div>
+          </article>
+        </div>
+      </section>
+
+      <section id="reviews" class="page-section">
+        <div class="page-heading section-page-heading">
+          <div><div class="eyebrow">MANUAL VERIFICATION</div><h1>Permintaan semakan manual</h1><p>Semak maklumat pelajar dan bukti lokasi sebelum membuat keputusan.</p></div>
+        </div>
+        <article class="panel">
+          <div class="panel-title-row"><div><h2>Menunggu pengesahan pensyarah</h2><p class="muted">Kelulusan akan menghasilkan rekod kehadiran dan barisan penyegerakan BKP.</p></div><span class="panel-icon">✓</span></div>
+          <div id="pendingReviews" class="admin-list"><div class="empty">Memuatkan...</div></div>
+        </article>
+      </section>
+
+      <section id="reports" class="page-section">
+        <div class="page-heading section-page-heading">
+          <div><div class="eyebrow">REPORTS & AUDIT</div><h1>Laporan dan amaran</h1><p>Semak rekod kehadiran, sesi, roster, amaran dan status penyegerakan BKP.</p></div>
+        </div>
+        <article class="panel">
+          <div class="report-filters">
+            <div><label for="reportType">Jenis laporan</label><select id="reportType" class="field"><option value="alerts">Belum daftar hadir selepas 30 minit</option><option value="attendance">Rekod kehadiran</option><option value="sessions">Rekod sesi</option><option value="roster">Senarai pelajar</option><option value="sync">Ralat penyegerakan BKP</option><option value="audit">Log audit</option></select></div>
+            <div><label for="reportDate">Tarikh sesi (pilihan)</label><input id="reportDate" class="field" type="date"></div>
+            <div class="report-buttons"><button id="reportLoad" class="btn primary" type="button">Muat laporan</button><button id="reportPrev" class="btn light" type="button" disabled>Sebelumnya</button><button id="reportNext" class="btn light" type="button" disabled>Seterusnya</button></div>
+          </div>
+          <div class="table-wrap report-table-wrap"><table id="reportTable" class="data-table"></table></div>
+          <p id="reportMessage" class="admin-message" role="status"></p>
+        </article>
+      </section>
+
+      <section id="manual" class="page-section">
+        <div class="page-heading section-page-heading">
+          <div><div class="eyebrow">LECTURER OVERRIDE</div><h1>Rekod kehadiran secara manual</h1><p>Gunakan hanya selepas mengesahkan kehadiran sebenar pelajar.</p></div>
+        </div>
+        <article class="panel manual-panel">
+          <div class="panel-title-row"><div><h2>Rekod hadir pelajar</h2><p class="muted">Tindakan ini merekodkan kehadiran dan meletakkan arahan penyegerakan BKP dalam barisan.</p></div><span class="panel-icon">✎</span></div>
+          <form id="overrideForm" class="override-form">
+            <div><label for="overrideSession">ID sesi</label><input id="overrideSession" class="field" required placeholder="Masukkan ID sesi"></div>
+            <div><label for="overrideMatric">Nombor matrik</label><input id="overrideMatric" class="field" required placeholder="Contoh: MS2623..."></div>
+            <div class="wide"><label for="overrideNote">Sebab / catatan pengesahan</label><input id="overrideNote" class="field" maxlength="500" required placeholder="Nyatakan sebab rekod manual diperlukan"></div>
+            <div class="wide"><button class="btn primary" type="submit">Rekod hadir</button><p id="overrideMessage" class="admin-message" role="status"></p></div>
+          </form>
+        </article>
+      </section>
+
+      <footer class="admin-footer"><span>SMART ATTENDANCE KMS · Lecturer Control Centre</span><span>Cloudflare production</span></footer>
+    </main>
+  </div>
 </body>
 </html>
